@@ -1,0 +1,112 @@
+# 白霜（rime-frost）+ 雾凇（rime-ice）合并词库包自动构建
+#
+# 放到你 Fork 的 lokey-frost-pack 仓库的 .github/workflows/ 目录下。
+# 每周一凌晨（北京时间）自动拉取白霜、雾凇最新版，合并编译，
+# 把产物发布到本仓库固定 tag 为 latest 的 Release，覆盖同名文件。
+# 快捷指令只需把下载地址换成本仓库的 Release 地址，之后每次运行
+# 拿到的都是带雾凇词条的最新合并包。
+#
+# 合并范围：雾凇 cn_dicts/base + ext + others（带拼音注音的三张表）。
+# 不合并 tencent 表：它只有「词条 + 权重」、没有拼音列，
+# Lokey 编译器无法给它注音，塞进去只会被整表跳过。
+# 不合并 8105 字表：白霜底座已自带单字表，再叠会冲掉单字权重。
+
+name: Build Lokey Pack with Rime-Ice
+
+on:
+  workflow_dispatch:
+  schedule:
+    # UTC 周日 20:17 = 北京时间周一 04:17，每周跑一次
+    - cron: "17 20 * * 0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-rime-ice-merged
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Merge rime-frost + rime-ice & publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch latest rime-frost （白霜）
+        env:
+          RIME_FROST_COMMIT: main
+        run: ./scripts/fetch_rime_frost.sh
+
+      - name: Fetch wanxiang grammar （万象语法）
+        env:
+          WANXIANG_GRAM_ALLOW_FLOATING: "1"
+        run: ./scripts/fetch_wanxiang_gram.sh
+
+      - name: Clone latest rime-ice （雾凇）
+        id: ice
+        run: |
+          git clone --depth 1 https://github.com/iDvel/rime-ice.git /tmp/rime-ice
+          echo "sha=$(git -C /tmp/rime-ice rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(git -C /tmp/rime-ice log -1 --format=%cs)" >> "$GITHUB_OUTPUT"
+
+      - name: Build merged .lokeypack （白霜 + 雾凇 base/ext/others)
+        env:
+          PYTHONHASHSEED: "0"
+        run: |
+          python3 scripts/build_lokeypack.py \
+            --extra-dict /tmp/rime-ice/cn_dicts/base.dict.yaml \
+            --extra-dict /tmp/rime-ice/cn_dicts/ext.dict.yaml \
+            --extra-dict /tmp/rime-ice/cn_dicts/others.dict.yaml \
+            -o dist/rime-frost.lokeypack \
+            --manifest /tmp/manifest.json
+
+      - name: Verify pack integrity
+        run: |
+          python3 scripts/verify_lokeypack.py \
+            --require-gram \
+            dist/rime-frost.lokeypack \
+            --sha256-file dist/rime-frost.lokeypack.sha256
+
+      - name: Publish to fixed "latest" release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ICE_SHA: ${{ steps.ice.outputs.sha }}
+          ICE_DATE: ${{ steps.ice.outputs.date }}
+        run: |
+          python3 - <<'PY' > /tmp/release_notes.md
+          import json, os
+          m = json.loads(open("/tmp/manifest.json", encoding="utf-8").read())
+          print("白霜（rime-frost）+ 雾凇（rime-ice）合并词库包，每周自动构建。")
+          print()
+          print(f"- 白霜基线：`{m['upstream_commit']}`（{m['upstream_date']}）")
+          print(f"- 雾凇基线：`{os.environ['ICE_SHA']}`（{os.environ['ICE_DATE']}），合并 base + ext + others")
+          print(f"- 中文词条：{m['chinese_words']:,} · 简拼索引：{m['jianpin_entries']:,}")
+          print(f"- 文件大小：{m['binary_bytes']:,} bytes（{m['binary_mb']} MB）")
+          print(f"- SHA-256：`{m['sha256']}`")
+          PY
+
+          TITLE="白霜 + 雾凇合并词库包（自动更新）"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest \
+              dist/rime-frost.lokeypack \
+              dist/rime-frost.lokeypack.sha256 \
+              --clobber
+            gh release edit latest --title "$TITLE" --notes-file /tmp/release_notes.md
+          else
+            gh release create latest \
+              dist/rime-frost.lokeypack \
+              dist/rime-frost.lokeypack.sha256 \
+              --title "$TITLE" \
+              --notes-file /tmp/release_notes.md
+          fi
+
+          echo "词库包直链：https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/rime-frost.lokeypack"
+          echo "校验文件直链：https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/rime-frost.lokeypack.sha256"
