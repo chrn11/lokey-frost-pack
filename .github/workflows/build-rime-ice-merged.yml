@@ -42,7 +42,8 @@ jobs:
 
       - name: Fetch latest rime-frost （白霜）
         env:
-          RIME_FROST_COMMIT: main
+          # 白霜上游默认分支是 master，不是 main
+          RIME_FROST_COMMIT: master
         run: ./scripts/fetch_rime_frost.sh
 
       - name: Fetch wanxiang grammar （万象语法）
