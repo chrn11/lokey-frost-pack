@@ -10,8 +10,6 @@
 # 不合并 tencent 表：它只有「词条 + 权重」、没有拼音列，
 # Lokey 编译器无法给它注音，塞进去只会被整表跳过。
 # 不合并 8105 字表：白霜底座已自带单字表，再叠会冲掉单字权重。
-# 另外并入搜狗「网络流行新词【官方推荐】」细胞词库（每周更新，约 6 千条），
-# 由 scripts/fetch_sogou_hot.py 下载 .scel 并转成 dict.yaml；下载失败时跳过不报错。
 
 name: Build Lokey Pack with Rime-Ice
 
@@ -60,13 +58,7 @@ jobs:
           echo "sha=$(git -C /tmp/rime-ice rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "date=$(git -C /tmp/rime-ice log -1 --format=%cs)" >> "$GITHUB_OUTPUT"
 
-      - name: Fetch Sogou hot words （搜狗网络流行新词）
-        id: sogou
-        run: |
-          python3 scripts/fetch_sogou_hot.py /tmp/sogou-hot.dict.yaml
-          echo "count=$(grep -vc '^#' /tmp/sogou-hot.dict.yaml || true)" >> "$GITHUB_OUTPUT"
-
-      - name: Build merged .lokeypack （白霜 + 雾凇 base/ext/others + 搜狗流行新词)
+      - name: Build merged .lokeypack （白霜 + 雾凇 base/ext/others)
         env:
           PYTHONHASHSEED: "0"
         run: |
@@ -74,7 +66,6 @@ jobs:
             --extra-dict /tmp/rime-ice/cn_dicts/base.dict.yaml \
             --extra-dict /tmp/rime-ice/cn_dicts/ext.dict.yaml \
             --extra-dict /tmp/rime-ice/cn_dicts/others.dict.yaml \
-            --extra-dict /tmp/sogou-hot.dict.yaml \
             -o dist/rime-frost.lokeypack \
             --manifest /tmp/manifest.json
 
@@ -98,13 +89,12 @@ jobs:
           print()
           print(f"- 白霜基线：`{m['upstream_commit']}`（{m['upstream_date']}）")
           print(f"- 雾凇基线：`{os.environ['ICE_SHA']}`（{os.environ['ICE_DATE']}），合并 base + ext + others")
-          print("- 搜狗「网络流行新词【官方推荐】」细胞词库：构建时自动下载最新版并入")
           print(f"- 中文词条：{m['chinese_words']:,} · 简拼索引：{m['jianpin_entries']:,}")
           print(f"- 文件大小：{m['binary_bytes']:,} bytes（{m['binary_mb']} MB）")
           print(f"- SHA-256：`{m['sha256']}`")
           PY
 
-          TITLE="白霜 + 雾凇 + 搜狗流行新词合并词库包（自动更新）"
+          TITLE="白霜 + 雾凇合并词库包（自动更新）"
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest \
               dist/rime-frost.lokeypack \
