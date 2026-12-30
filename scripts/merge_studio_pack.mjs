@@ -19,10 +19,59 @@ const require = createRequire(import.meta.url);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const Repacker = require(path.join(repoRoot, "docs", "repacker-core.js"));
 
-const [basePath, outPath, statsPath, ...inputs] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const assocOnlySpecs = [];
+const positional = [];
+for (let i = 0; i < argv.length; i++) {
+  const arg = argv[i];
+  if (arg === "--assoc-only") {
+    const spec = argv[++i] || "";
+    const sep = spec.lastIndexOf(":");
+    const file = sep > 0 ? spec.slice(0, sep) : spec;
+    const scoreCap = sep > 0 ? Number(spec.slice(sep + 1)) : NaN;
+    if (!file || !Number.isFinite(scoreCap)) {
+      console.error(`invalid --assoc-only spec: ${spec} (expected <file>:<scoreCap>)`);
+      process.exit(2);
+    }
+    assocOnlySpecs.push({ file, scoreCap });
+  } else {
+    positional.push(arg);
+  }
+}
+const [basePath, outPath, statsPath, ...inputs] = positional;
 if (!basePath || !outPath || !statsPath || inputs.length === 0) {
-  console.error("usage: merge_studio_pack.mjs <base> <out> <stats.json> <input...>");
+  console.error(
+    "usage: merge_studio_pack.mjs [--assoc-only <file>:<scoreCap> ...] <base> <out> <stats.json> <input...>"
+  );
   process.exit(2);
+}
+
+// Association-only lexicons (full Wanxiang jichu, rime-ice tencent):
+// surfaces + weights only. They generate capped prefix -> continuation
+// edges in the repacker core and never become pinyin candidates, which
+// is why tencent's missing pinyin column does not matter here.
+function loadAssocOnlySource({ file, scoreCap }) {
+  const bySurface = new Map();
+  let body = false;
+  for (const raw of fs.readFileSync(file, "utf-8").split(/\r?\n/)) {
+    if (!body) {
+      if (raw.trim() === "...") body = true;
+      continue;
+    }
+    if (!raw || raw.startsWith("#")) continue;
+    const parts = raw.split("\t");
+    if (parts.length < 2) continue;
+    const surface = parts[0].trim();
+    const weight = Number(parts[parts.length - 1]);
+    if (surface.length < 2 || surface.length > 6) continue;
+    if (!Number.isFinite(weight) || weight < 15) continue;
+    if (weight > (bySurface.get(surface) || 0)) bySurface.set(surface, weight);
+  }
+  const entries = Array.from(bySurface, ([surface, weight]) => ({ surface, weight }));
+  console.log(
+    `Assoc-only ${path.basename(file)}: surfaces=${entries.length} scoreCap=${scoreCap}`
+  );
+  return { scoreCap, entries };
 }
 
 // Conversational association edges shipped in the repository data files.
@@ -137,9 +186,12 @@ async function main() {
   // cap still keeps them below the base pack's top everyday words.
   const assocEdges = loadConversationalAssocEdges();
   console.log(`Conversational association edges: ${assocEdges.length}`);
+  const assocOnlySources = assocOnlySpecs.map(loadAssocOnlySource);
   const built = await Repacker.repackLokeypack(base, sources, {
     preset: "priority",
     assocEdges,
+    assocOnlySources,
+    baseWordAssociations: assocOnlySources.length > 0,
   });
   console.log(`Repack done in ${Date.now() - tMerge}ms`);
 
