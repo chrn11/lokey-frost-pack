@@ -1461,6 +1461,66 @@
       return list;
     }
 
+    // Optional rare single-character demotion. The official base pack
+    // carries ~24.7k single characters, including thousands of CJK
+    // Extension A/B glyphs that surface in expanded candidate lists.
+    // Keep them searchable, but push every single character outside the
+    // 8105 common set to the pack's minimum score (-15000, the compiler
+    // floor), so they only surface when explicitly hunted for.
+    const commonChars =
+      options && typeof options.commonChars === "string" ? new Set(Array.from(options.commonChars)) : null;
+    const demoteRareSingleChars = !!(options && options.rareSingleCharDemotion && commonChars);
+    const rareSingleCharScoreCap = (surface) => {
+      if (!demoteRareSingleChars || typeof surface !== "string") return null;
+      const chars = Array.from(surface);
+      if (chars.length !== 1 || commonChars.has(chars[0])) return null;
+      const cp = chars[0].codePointAt(0);
+      if (
+        (cp >= 0x3400 && cp <= 0x4dbf) ||
+        (cp >= 0x4e00 && cp <= 0x9fff) ||
+        (cp >= 0xf900 && cp <= 0xfaff) ||
+        cp >= 0x20000
+      ) {
+        return -15000;
+      }
+      return null;
+    };
+    let demotedRareSingleChars = 0;
+    if (demoteRareSingleChars) {
+      for (let nodeId = 0; nodeId < oldNodeCount; nodeId++) {
+        const nBase = oldNodeOff + nodeId * 16;
+        const wCount = baseView.getUint16(nBase + 6, true);
+        if (wCount === 0) continue;
+        const firstWord = baseView.getUint32(nBase + 8, true);
+        let needsDemotion = false;
+        for (let i = 0; i < wCount; i++) {
+          const wBase = oldWordOff + (firstWord + i) * 8;
+          const sOff = baseView.getUint32(wBase, true);
+          const sLen = baseView.getUint16(wBase + 4, true);
+          if (sLen > 4) continue;
+          const surface = utf8Decoder.decode(baseUint8.subarray(oldPoolOff + sOff, oldPoolOff + sOff + sLen));
+          const cap = rareSingleCharScoreCap(surface);
+          if (cap !== null && baseView.getInt16(wBase + 6, true) > cap) {
+            needsDemotion = true;
+            break;
+          }
+        }
+        if (!needsDemotion) continue;
+        const list = ensureMutableWords(nodeId);
+        for (const item of list) {
+          if (item.sLen > 4) continue;
+          const surface = item.bytes
+            ? utf8Decoder.decode(item.bytes)
+            : utf8Decoder.decode(baseUint8.subarray(oldPoolOff + item.sOff, oldPoolOff + item.sOff + item.sLen));
+          const cap = rareSingleCharScoreCap(surface);
+          if (cap !== null && item.score > cap) {
+            item.score = cap;
+            demotedRareSingleChars++;
+          }
+        }
+      }
+    }
+
     report(22, "正在去重合并自定义专业词条…");
 
     // Deduplicate incoming custom entries first (`(surface + \0 + sylKey)` -> max calibrated score)
@@ -1495,7 +1555,9 @@
           acronym += item.syllables[k][0];
         }
         if (!valid) continue;
-        const scoreQ8 = calibrateScoreQ8(item.weight, item.hasExplicitWeight, presetName);
+        let scoreQ8 = calibrateScoreQ8(item.weight, item.hasExplicitWeight, presetName);
+        const rareCap = rareSingleCharScoreCap(item.surface);
+        if (rareCap !== null && scoreQ8 > rareCap) scoreQ8 = rareCap;
         const key = item.surface + "\x00" + sylIds.join(",");
         const prev = dedupCn.get(key);
         if (!prev || scoreQ8 > prev.scoreQ8) {
@@ -2199,6 +2261,7 @@
         addedEnWords,
         assocCount: finalAssocCount,
         baseAssocCount: info.assocCount,
+        demotedRareSingleChars,
         hasGrammar: info.hasGram,
         gramBytes: info.gramLen,
         gramContexts: info.gramContextCount,
