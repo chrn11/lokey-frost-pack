@@ -21,10 +21,17 @@ const Repacker = require(path.join(repoRoot, "docs", "repacker-core.js"));
 
 const argv = process.argv.slice(2);
 const assocOnlySpecs = [];
+let commonCharsPath = null;
 const positional = [];
 for (let i = 0; i < argv.length; i++) {
   const arg = argv[i];
-  if (arg === "--assoc-only") {
+  if (arg === "--common-chars") {
+    commonCharsPath = argv[++i] || null;
+    if (!commonCharsPath) {
+      console.error("invalid --common-chars: expected a Rime dict path");
+      process.exit(2);
+    }
+  } else if (arg === "--assoc-only") {
     const spec = argv[++i] || "";
     const sep = spec.lastIndexOf(":");
     const file = sep > 0 ? spec.slice(0, sep) : spec;
@@ -41,7 +48,7 @@ for (let i = 0; i < argv.length; i++) {
 const [basePath, outPath, statsPath, ...inputs] = positional;
 if (!basePath || !outPath || !statsPath || inputs.length === 0) {
   console.error(
-    "usage: merge_studio_pack.mjs [--assoc-only <file>:<scoreCap> ...] <base> <out> <stats.json> <input...>"
+    "usage: merge_studio_pack.mjs [--assoc-only <file>:<scoreCap> ...] [--common-chars <8105.dict.yaml>] <base> <out> <stats.json> <input...>"
   );
   process.exit(2);
 }
@@ -72,6 +79,26 @@ function loadAssocOnlySource({ file, scoreCap }) {
     `Assoc-only ${path.basename(file)}: surfaces=${entries.length} scoreCap=${scoreCap}`
   );
   return { scoreCap, entries };
+}
+
+// 8105 common-character table: single characters outside it are demoted
+// (not removed) by the repacker core so rare glyphs stop crowding
+// expanded candidate lists.
+function loadCommonChars(file) {
+  if (!file) return null;
+  const chars = new Set();
+  let body = false;
+  for (const raw of fs.readFileSync(file, "utf-8").split(/\r?\n/)) {
+    if (!body) {
+      if (raw.trim() === "...") body = true;
+      continue;
+    }
+    if (!raw || raw.startsWith("#")) continue;
+    const surface = raw.split("\t")[0].trim();
+    if (Array.from(surface).length === 1) chars.add(surface);
+  }
+  console.log(`Common chars: ${chars.size}`);
+  return Array.from(chars).join("");
 }
 
 // Conversational association edges shipped in the repository data files.
@@ -187,12 +214,16 @@ async function main() {
   const assocEdges = loadConversationalAssocEdges();
   console.log(`Conversational association edges: ${assocEdges.length}`);
   const assocOnlySources = assocOnlySpecs.map(loadAssocOnlySource);
+  const commonChars = loadCommonChars(commonCharsPath);
   const built = await Repacker.repackLokeypack(base, sources, {
     preset: "priority",
     assocEdges,
     assocOnlySources,
     baseWordAssociations: assocOnlySources.length > 0,
+    commonChars,
+    rareSingleCharDemotion: !!commonChars,
   });
+  console.log(`Demoted rare single chars: ${built.stats.demotedRareSingleChars}`);
   console.log(`Repack done in ${Date.now() - tMerge}ms`);
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
