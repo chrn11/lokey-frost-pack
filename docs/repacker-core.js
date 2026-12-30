@@ -1750,36 +1750,97 @@
       // how many associations the keyboard is asked to show per prefix.
       for (let i = 0; i < ranked.length; i++) prefixSet.add(ranked[i][0]);
 
-      for (const entry of dedupCn.values()) {
-        const txt = entry.surface;
+      const addAssocEdge = (pref, cont, sc) => {
+        let rec = assocMap.get(pref);
+        if (!rec) {
+          const interned = internNewString(pref);
+          rec = { kOff: interned.sOff, kLen: interned.sLen, conts: new Map() };
+          assocMap.set(pref, rec);
+        }
+        const prevCont = rec.conts.get(cont);
+        if (!prevCont) {
+          const interned = internNewString(cont);
+          rec.conts.set(cont, { vOff: interned.sOff, vLen: interned.sLen, score: sc });
+        } else if (sc > prevCont.score) {
+          prevCont.score = sc;
+        }
+      };
+      const splitAssocSurface = (txt, weight, scoreCap, allowIdiomSplit) => {
         const tlen = txt.length;
-        if (tlen < 2 || tlen > 6 || entry.weight < 15) continue;
+        if (tlen < 2 || tlen > 6 || weight < 15) return;
+        const rawScore = Math.max(10, Math.min(2200, Math.round(Math.log10(weight + 1) * 320)));
+        const sc = scoreCap ? Math.min(rawScore, scoreCap) : rawScore;
         for (const k of [1, 2, 3]) {
           if (k >= tlen) continue;
           const pref = txt.slice(0, k);
-          const isIdiomSplit = tlen === 4 && k === 2 && entry.weight >= 180;
+          const isIdiomSplit = allowIdiomSplit && tlen === 4 && k === 2 && weight >= 180;
           if (!prefixSet.has(pref) && !isIdiomSplit) continue;
           const cont = txt.slice(k);
           if (!cont || cont.length > 3 || cont === pref) continue;
-          if (pref.length === 1 && cont.length === 1 && entry.weight < 45) continue;
+          if (pref.length === 1 && cont.length === 1 && weight < 45) continue;
           if (cont.length >= 2) {
             const cw = wordMaxW.get(cont);
             if (cw !== undefined && cw < 5) continue;
           }
-          const sc = Math.max(10, Math.min(2200, Math.round(Math.log10(entry.weight + 1) * 320)));
-          let rec = assocMap.get(pref);
-          if (!rec) {
-            const interned = internNewString(pref);
-            rec = { kOff: interned.sOff, kLen: interned.sLen, conts: new Map() };
-            assocMap.set(pref, rec);
+          addAssocEdge(pref, cont, sc);
+        }
+      };
+
+      for (const entry of dedupCn.values()) {
+        splitAssocSurface(entry.surface, entry.weight, null, true);
+      }
+
+      // Strong association expansion: large lexicons may be supplied as
+      // association-only sources. Their surfaces are split into
+      // prefix -> continuation edges with a capped score, but they never
+      // enter the pinyin trie or jianpin index. The cap keeps these weak
+      // edges behind existing associations; they mostly fill empty slots.
+      const assocOnlySources =
+        options && Array.isArray(options.assocOnlySources) ? options.assocOnlySources : [];
+      const cjkOnly = /^[\u3400-\u4DBF\u4E00-\u9FFF]+$/;
+      for (const source of assocOnlySources) {
+        if (!source || !Array.isArray(source.entries)) continue;
+        const scoreCap = Math.round(Number(source.scoreCap));
+        if (!Number.isFinite(scoreCap) || scoreCap < 120) continue;
+        for (const entry of source.entries) {
+          if (!entry || typeof entry.surface !== "string") continue;
+          if (!cjkOnly.test(entry.surface)) continue;
+          splitAssocSurface(entry.surface, Number(entry.weight) || 0, scoreCap, false);
+        }
+      }
+
+      // Also split the base pack's own words. The official base assoc
+      // table was capped during compilation; regenerating from base
+      // surfaces recovers continuations for prefixes that only became
+      // known after merging the extra lexicons. Candidate score is
+      // mapped back to a pseudo-weight on a log scale.
+      if (options && options.baseWordAssociations) {
+        const baseWordScore = new Map();
+        for (let nodeId = 0; nodeId < info.nodeCount; nodeId++) {
+          const nBase = info.nodeOff + nodeId * 16;
+          const wCount = baseView.getUint16(nBase + 6, true);
+          const firstWord = baseView.getUint32(nBase + 8, true);
+          for (let i = 0; i < wCount; i++) {
+            const wBase = info.wordOff + (firstWord + i) * 8;
+            const sOff = baseView.getUint32(wBase, true);
+            const sLen = baseView.getUint16(wBase + 4, true);
+            const score = baseView.getInt16(wBase + 6, true);
+            const surface = utf8Decoder.decode(
+              baseUint8.subarray(oldPoolOff + sOff, oldPoolOff + sOff + sLen)
+            );
+            if (surface.length < 2 || surface.length > 6) continue;
+            if (!cjkOnly.test(surface)) continue;
+            if (score > (baseWordScore.get(surface) ?? -32768)) {
+              baseWordScore.set(surface, score);
+            }
           }
-          const prevCont = rec.conts.get(cont);
-          if (!prevCont) {
-            const interned = internNewString(cont);
-            rec.conts.set(cont, { vOff: interned.sOff, vLen: interned.sLen, score: sc });
-          } else if (sc > prevCont.score) {
-            prevCont.score = sc;
-          }
+        }
+        for (const [surface, score] of baseWordScore) {
+          const pseudoWeight = Math.pow(
+            10,
+            ((score + 3600) / 1800) * Math.log10(5000 / 20) + Math.log10(20)
+          );
+          splitAssocSurface(surface, pseudoWeight, null, false);
         }
       }
 
@@ -1797,20 +1858,7 @@
         if (cont.length < 1 || cont.length > 4 || cont === pref) continue;
         if (!Number.isFinite(score) || score < 120) continue;
         if (edge.requireKnownPrefix && !prefixSet.has(pref)) continue;
-        const sc = Math.min(3200, score);
-        let rec = assocMap.get(pref);
-        if (!rec) {
-          const interned = internNewString(pref);
-          rec = { kOff: interned.sOff, kLen: interned.sLen, conts: new Map() };
-          assocMap.set(pref, rec);
-        }
-        const prevCont = rec.conts.get(cont);
-        if (!prevCont) {
-          const interned = internNewString(cont);
-          rec.conts.set(cont, { vOff: interned.sOff, vLen: interned.sLen, score: sc });
-        } else if (sc > prevCont.score) {
-          prevCont.score = sc;
-        }
+        addAssocEdge(pref, cont, Math.min(3200, score));
       }
 
       const sortedPrefs = Array.from(assocMap.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
