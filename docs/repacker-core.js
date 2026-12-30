@@ -1504,6 +1504,7 @@
             sylIds,
             acronym,
             scoreQ8,
+            weight: item.hasExplicitWeight && item.weight > 0 ? item.weight : 320,
           });
         }
       }
@@ -1707,6 +1708,111 @@
       }
     }
 
+    // Prepare Assoc section bytes: merge base associations with edges
+    // generated from the input lexicons, mirroring build_lokeypack.py
+    // step 3.5 (split 2-6 char words at high-frequency prefixes).
+    report(62, "正在生成联想索引…");
+    let assocSectionBytes = null;
+    let finalAssocCount = info.assocCount;
+    {
+      const assocMap = new Map(); // pref -> {kOff,kLen,conts:Map cont->{vOff,vLen,score}}
+      for (let i = 0; i < info.assocCount; i++) {
+        const aBase = info.assocOff + i * 16;
+        const kOff = baseView.getUint32(aBase, true);
+        const vOff = baseView.getUint32(aBase + 4, true);
+        const kLen = baseView.getUint16(aBase + 8, true);
+        const vLen = baseView.getUint16(aBase + 10, true);
+        const sc = baseView.getInt16(aBase + 12, true);
+        const pref = utf8Decoder.decode(baseUint8.subarray(oldPoolOff + kOff, oldPoolOff + kOff + kLen));
+        const cont = utf8Decoder.decode(baseUint8.subarray(oldPoolOff + vOff, oldPoolOff + vOff + vLen));
+        let rec = assocMap.get(pref);
+        if (!rec) {
+          rec = { kOff, kLen, conts: new Map() };
+          assocMap.set(pref, rec);
+        }
+        const prevCont = rec.conts.get(cont);
+        if (!prevCont || sc > prevCont.score) rec.conts.set(cont, { vOff, vLen, score: sc });
+      }
+
+      const wordMaxW = new Map();
+      for (const entry of dedupCn.values()) {
+        if (entry.weight > (wordMaxW.get(entry.surface) || 0)) {
+          wordMaxW.set(entry.surface, entry.weight);
+        }
+      }
+      const prefixSet = new Set(assocMap.keys());
+      const ranked = Array.from(wordMaxW.entries())
+        .filter(([txt]) => txt.length >= 1 && txt.length <= 3)
+        .sort((a, b) => b[1] - a[1]);
+      for (let i = 0; i < Math.min(18000, ranked.length); i++) prefixSet.add(ranked[i][0]);
+
+      for (const entry of dedupCn.values()) {
+        const txt = entry.surface;
+        const tlen = txt.length;
+        if (tlen < 2 || tlen > 6 || entry.weight < 15) continue;
+        for (const k of [1, 2, 3]) {
+          if (k >= tlen) continue;
+          const pref = txt.slice(0, k);
+          if (!prefixSet.has(pref)) continue;
+          const cont = txt.slice(k);
+          if (!cont || cont.length > 3 || cont === pref) continue;
+          if (pref.length === 1 && cont.length === 1 && entry.weight < 45) continue;
+          if (cont.length >= 2) {
+            const cw = wordMaxW.get(cont);
+            if (cw !== undefined && cw < 5) continue;
+          }
+          const sc = Math.max(10, Math.min(2200, Math.round(Math.log10(entry.weight + 1) * 320)));
+          let rec = assocMap.get(pref);
+          if (!rec) {
+            const interned = internNewString(pref);
+            rec = { kOff: interned.sOff, kLen: interned.sLen, conts: new Map() };
+            assocMap.set(pref, rec);
+          }
+          const prevCont = rec.conts.get(cont);
+          if (!prevCont) {
+            const interned = internNewString(cont);
+            rec.conts.set(cont, { vOff: interned.sOff, vLen: interned.sLen, score: sc });
+          } else if (sc > prevCont.score) {
+            prevCont.score = sc;
+          }
+        }
+      }
+
+      const sortedPrefs = Array.from(assocMap.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const assocChunks = [];
+      let totalAssoc = 0;
+      for (const pref of sortedPrefs) {
+        const rec = assocMap.get(pref);
+        const isSpecial = "!:=~@$#".includes(pref[0]);
+        const cap = isSpecial ? 14 : 12;
+        let items = Array.from(rec.conts.values());
+        if (!isSpecial) items = items.filter((it) => it.score >= 120);
+        items.sort((a, b) => b.score - a.score);
+        items = items.slice(0, cap);
+        if (items.length === 0) continue;
+        const chunk = new Uint8Array(items.length * 16);
+        const dv = new DataView(chunk.buffer);
+        for (let j = 0; j < items.length; j++) {
+          const off = j * 16;
+          dv.setUint32(off, rec.kOff, true);
+          dv.setUint32(off + 4, items[j].vOff, true);
+          dv.setUint16(off + 8, rec.kLen, true);
+          dv.setUint16(off + 10, items[j].vLen, true);
+          dv.setInt16(off + 12, items[j].score, true);
+          dv.setUint16(off + 14, j, true);
+        }
+        assocChunks.push(chunk);
+        totalAssoc += items.length;
+      }
+      finalAssocCount = totalAssoc;
+      assocSectionBytes = new Uint8Array(finalAssocCount * 16);
+      let assocCursor = 0;
+      for (const chunk of assocChunks) {
+        assocSectionBytes.set(chunk, assocCursor);
+        assocCursor += chunk.byteLength;
+      }
+    }
+
     // Assemble complete new string pool so Jianpin surface byte-dedup can inspect any `sOff`
     const newPoolSize = oldPoolSize + appendedByteLen;
     const newPoolBytes = new Uint8Array(newPoolSize);
@@ -1843,7 +1949,7 @@
     const newJpOff = align8(newWordOff + totalWords * 8);
     const newEnOff = align8(newJpOff + finalJpCount * 16);
     const newAssocOff = align8(newEnOff + finalEnCount * 16);
-    const newPoolOff = align8(newAssocOff + info.assocCount * 16);
+    const newPoolOff = align8(newAssocOff + finalAssocCount * 16);
     const newTailOff = align8(newPoolOff + newPoolSize);
 
     const tailByteLen = info.byteLength - info.tailOff;
@@ -1938,9 +2044,7 @@
     // 3. Jianpin, English, Assoc, String Pool
     out.set(jpSectionBytes, newJpOff);
     out.set(enSectionBytes, newEnOff);
-    if (info.assocCount > 0) {
-      out.set(baseUint8.subarray(info.assocOff, info.assocOff + info.assocCount * 16), newAssocOff);
-    }
+    out.set(assocSectionBytes, newAssocOff);
     out.set(newPoolBytes, newPoolOff);
 
     // 4. Write 72-byte pack header (`<18I`)
@@ -1961,7 +2065,7 @@
       newEnOff,
       newPoolSize,
       newPoolOff,
-      info.assocCount,
+      finalAssocCount,
       newAssocOff,
     ];
     for (let i = 0; i < 18; i++) {
@@ -2010,7 +2114,8 @@
         baseEnglish: info.enCount,
         finalEnglish: finalEnCount,
         addedEnWords,
-        assocCount: info.assocCount,
+        assocCount: finalAssocCount,
+        baseAssocCount: info.assocCount,
         hasGrammar: info.hasGram,
         gramBytes: info.gramLen,
         gramContexts: info.gramContextCount,
