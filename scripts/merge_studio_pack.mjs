@@ -108,6 +108,7 @@ async function main() {
   console.log(
     `Final: words=${built.stats.finalWords} (+${built.stats.addedNewWords} new, ` +
       `${built.stats.updatedExistingWords} boosted) jp=${built.stats.finalJianpin} ` +
+      `assoc=${built.stats.assocCount} (base ${built.stats.baseAssocCount}) ` +
       `bytes=${built.stats.byteLength} sha256=${built.sha256} total=${stats.elapsedMs}ms`
   );
 }
