@@ -1,0 +1,90 @@
+#!/usr/bin/env node
+/**
+ * No-compile pack build via Lokey Pack Studio's repacker core
+ * (docs/repacker-core.js, same code as studio.lokeyink.com):
+ * take a finished base .lokeypack and repack extra lexicons into it.
+ *
+ * Usage:
+ *   node scripts/merge_studio_pack.mjs <base.lokeypack> <out.lokeypack> \
+ *     <stats.json> <input1> [input2 ...]
+ * Inputs: .scel/.qcel (Sogou/QQ), .bdict/.bcd (Baidu),
+ *         .dict.yaml/.userdb.txt/.txt (Rime/text). Balanced preset.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const Repacker = require(path.join(repoRoot, "docs", "repacker-core.js"));
+
+const [basePath, outPath, statsPath, ...inputs] = process.argv.slice(2);
+if (!basePath || !outPath || !statsPath || inputs.length === 0) {
+  console.error("usage: merge_studio_pack.mjs <base> <out> <stats.json> <input...>");
+  process.exit(2);
+}
+
+async function main() {
+  const t0 = Date.now();
+  const raw = fs.readFileSync(basePath);
+  const base = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  const info = Repacker.inspectBasePack(base);
+  console.log(
+    `Base: words=${info.wordCount} jp=${info.jpCount} en=${info.enCount} ` +
+      `assoc=${info.assocCount} gram=${info.hasGram ? info.gramLen + "B" : "none"} ` +
+      `bytes=${info.byteLength}`
+  );
+
+  let romanizer = null;
+  const getRomanizer = () => {
+    if (!romanizer) romanizer = Repacker.createBasePackRomanizer(base, info);
+    return romanizer;
+  };
+
+  const sources = [];
+  for (const input of inputs) {
+    const buf = fs.readFileSync(input);
+    const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    const name = path.basename(input);
+    const lower = name.toLowerCase();
+    const t = Date.now();
+    let parsed;
+    if (lower.endsWith(".scel") || lower.endsWith(".qcel")) {
+      parsed = Repacker.parseScelBuffer(u8, name, info.sylToId);
+    } else if (lower.endsWith(".bdict") || lower.endsWith(".bcd")) {
+      parsed = Repacker.parseBdictBuffer(u8, name, info.sylToId, getRomanizer);
+    } else {
+      parsed = Repacker.parseTextDictionary(u8, name, info.sylToId, getRomanizer);
+    }
+    console.log(
+      `Parsed ${name}: cn=${parsed.cnCount} en=${parsed.enCount} ` +
+        `skipped=${parsed.skippedCount} in ${Date.now() - t}ms`
+    );
+    sources.push(parsed);
+  }
+
+  const tMerge = Date.now();
+  const built = await Repacker.repackLokeypack(base, sources, { preset: "balanced" });
+  console.log(`Repack done in ${Date.now() - tMerge}ms`);
+
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, built.bytes);
+  fs.writeFileSync(
+    outPath + ".sha256",
+    `${built.sha256}  ${path.basename(outPath)}\n`,
+    "utf-8"
+  );
+  const stats = { sha256: built.sha256, elapsedMs: Date.now() - t0, ...built.stats };
+  fs.writeFileSync(statsPath, JSON.stringify(stats, null, 2) + "\n", "utf-8");
+  console.log(
+    `Final: words=${built.stats.finalWords} (+${built.stats.addedNewWords} new, ` +
+      `${built.stats.updatedExistingWords} boosted) jp=${built.stats.finalJianpin} ` +
+      `bytes=${built.stats.byteLength} sha256=${built.sha256} total=${stats.elapsedMs}ms`
+  );
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
