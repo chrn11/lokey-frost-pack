@@ -25,6 +25,40 @@ if (!basePath || !outPath || !statsPath || inputs.length === 0) {
   process.exit(2);
 }
 
+// Conversational association edges shipped in the repository data files.
+// They are association-only: they do not add pinyin candidates. Scores
+// mirror build_lokeypack.py (bigram weight -> log score; assoc-v2 rows
+// already carry a score).
+function loadConversationalAssocEdges() {
+  const edges = [];
+  const bigramPath = path.join(repoRoot, "data", "conversational-bigrams.tsv");
+  if (fs.existsSync(bigramPath)) {
+    for (const raw of fs.readFileSync(bigramPath, "utf-8").split(/\r?\n/)) {
+      if (!raw || raw.startsWith("#")) continue;
+      const [prefix, continuation, weightText] = raw.split("\t");
+      const weight = Number(weightText);
+      if (!prefix || !continuation || !Number.isFinite(weight) || weight <= 0) continue;
+      if (prefix.length < 1 || prefix.length > 3) continue;
+      if (continuation.length < 1 || continuation.length > 3) continue;
+      const score = Math.max(10, Math.min(2200, Math.round(Math.log10(weight + 1) * 320)));
+      edges.push({ prefix, continuation, score, requireKnownPrefix: true });
+    }
+  }
+  const assocV2Path = path.join(repoRoot, "data", "conversational-assoc-v2.tsv");
+  if (fs.existsSync(assocV2Path)) {
+    for (const raw of fs.readFileSync(assocV2Path, "utf-8").split(/\r?\n/)) {
+      if (!raw || raw.startsWith("#")) continue;
+      const [prefix, continuation, scoreText] = raw.split("\t");
+      const score = Math.round(Number(scoreText));
+      if (!prefix || !continuation || !Number.isFinite(score) || score < 120) continue;
+      if (prefix.length < 1 || prefix.length > 4) continue;
+      if (continuation.length < 2 || continuation.length > 4) continue;
+      edges.push({ prefix, continuation, score: Math.min(3200, score) });
+    }
+  }
+  return edges;
+}
+
 async function main() {
   const t0 = Date.now();
   const raw = fs.readFileSync(basePath);
@@ -101,7 +135,12 @@ async function main() {
   // Priority preset: raises the score cap (-2020) so high-frequency daily
   // words from rime-ice base and Sogou hot words rank higher, while the
   // cap still keeps them below the base pack's top everyday words.
-  const built = await Repacker.repackLokeypack(base, sources, { preset: "priority" });
+  const assocEdges = loadConversationalAssocEdges();
+  console.log(`Conversational association edges: ${assocEdges.length}`);
+  const built = await Repacker.repackLokeypack(base, sources, {
+    preset: "priority",
+    assocEdges,
+  });
   console.log(`Repack done in ${Date.now() - tMerge}ms`);
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
