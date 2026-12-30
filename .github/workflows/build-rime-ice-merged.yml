@@ -118,7 +118,7 @@ jobs:
           print(f"- 雾凇基线：`{os.environ['ICE_SHA']}`（{os.environ['ICE_DATE']}），合并 base + ext + others")
           print(f"- 万象基线：`{os.environ['WANXIANG_SHA']}`（{os.environ['WANXIANG_DATE']}），合并地名/名人/艺人/多音 + 基础表权重≥1000")
           print(f"- 合包净新增 {s['addedNewWords']:,} 条，提权 {s['updatedExistingWords']:,} 条")
-          print(f"- 中文词条：{s['finalWords']:,} · 简拼索引：{s['finalJianpin']:,}")
+          print(f"- 中文词条：{s['finalWords']:,} · 简拼索引：{s['finalJianpin']:,} · 联想：{s['assocCount']:,}")
           print(f"- 文件大小：{s['byteLength']:,} bytes（{s['byteLength']/1048576:.2f} MB）")
           print(f"- SHA-256：`{s['sha256']}`")
           PY
