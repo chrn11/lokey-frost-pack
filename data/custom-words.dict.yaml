@@ -1,0 +1,8 @@
+# 自定义词表：各大词库缺失、但日常要打的词
+# 格式：词条<Tab>拼音（空格分隔）<Tab>权重
+---
+name: custom-words
+version: "1"
+sort: by_weight
+...
+华住会	hua zhu hui	5000
