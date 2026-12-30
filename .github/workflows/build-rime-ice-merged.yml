@@ -90,6 +90,7 @@ jobs:
           node --max-old-space-size=4096 scripts/merge_studio_pack.mjs \
             --assoc-only /tmp/rime-wanxiang/dicts/jichu.dict.yaml:500 \
             --assoc-only /tmp/rime-ice/cn_dicts/tencent.dict.yaml:350 \
+            --common-chars /tmp/rime-ice/cn_dicts/8105.dict.yaml \
             /tmp/base.lokeypack \
             dist/rime-frost.lokeypack \
             /tmp/studio_stats.json \
