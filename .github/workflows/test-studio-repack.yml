@@ -1,0 +1,81 @@
+# 测试：不编译的工坊合包流程（不发布，只验证）
+# 官方白霜成品包当底座，用 docs/repacker-core.js 把雾凇三张表 +
+# 搜狗流行新词 repack 进去，对比现行编译流程的词条数/体积/校验结果。
+
+name: Test Studio Repack (no compile)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Studio repack test (official base + rime-ice + sogou)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Python 3 (verify only)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download official base pack
+        run: |
+          curl -sL -o /tmp/base.lokeypack \
+            https://packs.lokeyink.com/latest/rime-frost.lokeypack
+          curl -sL -o /tmp/base.lokeypack.sha256 \
+            https://packs.lokeyink.com/latest/rime-frost.lokeypack.sha256
+          ls -l /tmp/base.lokeypack
+          cat /tmp/base.lokeypack.sha256
+          cd /tmp && sed 's/rime-frost.lokeypack/base.lokeypack/' base.lokeypack.sha256 | sha256sum -c -
+
+      - name: Clone latest rime-ice （雾凇） and fetch Sogou hot words
+        run: |
+          git clone --depth 1 https://github.com/iDvel/rime-ice.git /tmp/rime-ice
+          git -C /tmp/rime-ice log -1 --format='ice %H %cs'
+          curl -sL -A "Mozilla/5.0" \
+            "https://pinyin.sogou.com/d/dict/download_cell.php?id=4&name=%E7%BD%91%E7%BB%9C%E6%B5%81%E8%A1%8C%E6%96%B0%E8%AF%8D%E3%80%90%E5%AE%98%E6%96%B9%E6%8E%A8%E8%8D%90%E3%80%91&f=detail" \
+            -o /tmp/sogou-hot.scel
+          ls -l /tmp/sogou-hot.scel
+
+      - name: Studio repack (no compile)
+        run: |
+          time node --max-old-space-size=4096 scripts/merge_studio_pack.mjs \
+            /tmp/base.lokeypack \
+            dist/rime-frost.lokeypack \
+            /tmp/studio_stats.json \
+            /tmp/rime-ice/cn_dicts/base.dict.yaml \
+            /tmp/rime-ice/cn_dicts/ext.dict.yaml \
+            /tmp/rime-ice/cn_dicts/others.dict.yaml \
+            /tmp/sogou-hot.scel
+          cat /tmp/studio_stats.json
+
+      - name: Verify pack integrity
+        run: |
+          python3 scripts/verify_lokeypack.py \
+            --require-gram \
+            dist/rime-frost.lokeypack \
+            --sha256-file dist/rime-frost.lokeypack.sha256
+
+      - name: Compare with current compiled release
+        run: |
+          echo "对比: 编译版词条 1,044,010 · 联想 743,678 · 133,944,336 bytes；工坊版联想 419,041"
+          python3 - <<'PY'
+          import json
+          s = json.load(open("/tmp/studio_stats.json"))
+          print(f"工坊合包版: 词条 {s['finalWords']:,} (+{s['addedNewWords']:,} new, "
+                f"{s['updatedExistingWords']:,} boosted) · 简拼 {s['finalJianpin']:,} · "
+                f"{s['byteLength']:,} bytes · gram {s['gramBytes']:,}B "
+                f"({s['gramContexts']:,} ctx, {s['gramEdges']:,} edges) · "
+                f"耗时 {s['elapsedMs']/1000:.1f}s")
+          PY
