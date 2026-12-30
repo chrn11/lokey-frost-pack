@@ -71,6 +71,14 @@ async function main() {
         e.hasExplicitWeight = true;
       }
     }
+    // Wanxiang specialized tables use a small weight scale (mostly <1000);
+    // floor them at 1000 so place/person/artist names rank findably.
+    if (["diming.dict.yaml", "mingren.dict.yaml", "yiren.dict.yaml", "duoyin.dict.yaml"].includes(lower)) {
+      for (const e of parsed.entries) {
+        e.weight = Math.max(e.weight || 0, 1000);
+        e.hasExplicitWeight = true;
+      }
+    }
     // Mirror build_lokeypack.py's sensitive-word demotion: otherwise the
     // preset boosts e.g. 妓女 to the score cap and verify_lokeypack.py's
     // demotion check fails. Weight 10 keeps score below -3400 even under
