@@ -8,7 +8,7 @@
  *   node scripts/merge_studio_pack.mjs <base.lokeypack> <out.lokeypack> \
  *     <stats.json> <input1> [input2 ...]
  * Inputs: .scel/.qcel (Sogou/QQ), .bdict/.bcd (Baidu),
- *         .dict.yaml/.userdb.txt/.txt (Rime/text). Balanced preset.
+ *         .dict.yaml/.userdb.txt/.txt (Rime/text). Priority preset.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -61,9 +61,20 @@ async function main() {
       `Parsed ${name}: cn=${parsed.cnCount} en=${parsed.enCount} ` +
         `skipped=${parsed.skippedCount} in ${Date.now() - t}ms`
     );
-    // Mirror build_lokeypack.py's sensitive-word demotion (weight cap 18):
-    // otherwise the balanced preset boosts e.g. 妓女 to the score cap and
-    // verify_lokeypack.py's demotion check fails.
+    // Sogou/QQ cell dicts carry no explicit weight, so their entries would
+    // all land on the preset default score. Give hot words a real weight
+    // (5000 -> score about -2125 under priority, near the -2020 cap) so
+    //流行词 rank near the front without beating top daily words.
+    if (lower.endsWith(".scel") || lower.endsWith(".qcel")) {
+      for (const e of parsed.entries) {
+        e.weight = 5000;
+        e.hasExplicitWeight = true;
+      }
+    }
+    // Mirror build_lokeypack.py's sensitive-word demotion: otherwise the
+    // preset boosts e.g. 妓女 to the score cap and verify_lokeypack.py's
+    // demotion check fails. Weight 10 keeps score below -3400 even under
+    // the priority preset's +260 offset.
     const DEMOTED = new Set([
       "妓女", "嫖娼", "卖淫", "强奸", "轮奸", "色情", "做爱", "性交",
       "口交", "肛交", "鸡巴", "傻逼", "手淫", "自慰", "乱伦", "阳具",
@@ -71,7 +82,7 @@ async function main() {
     ]);
     for (const e of parsed.entries) {
       if (DEMOTED.has(e.surface)) {
-        e.weight = 18;
+        e.weight = 10;
         e.hasExplicitWeight = true;
       }
     }
@@ -79,7 +90,10 @@ async function main() {
   }
 
   const tMerge = Date.now();
-  const built = await Repacker.repackLokeypack(base, sources, { preset: "balanced" });
+  // Priority preset: raises the score cap (-2020) so high-frequency daily
+  // words from rime-ice base and Sogou hot words rank higher, while the
+  // cap still keeps them below the base pack's top everyday words.
+  const built = await Repacker.repackLokeypack(base, sources, { preset: "priority" });
   console.log(`Repack done in ${Date.now() - tMerge}ms`);
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
