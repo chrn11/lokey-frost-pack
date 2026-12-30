@@ -61,6 +61,20 @@ async function main() {
       `Parsed ${name}: cn=${parsed.cnCount} en=${parsed.enCount} ` +
         `skipped=${parsed.skippedCount} in ${Date.now() - t}ms`
     );
+    // Mirror build_lokeypack.py's sensitive-word demotion (weight cap 18):
+    // otherwise the balanced preset boosts e.g. 妓女 to the score cap and
+    // verify_lokeypack.py's demotion check fails.
+    const DEMOTED = new Set([
+      "妓女", "嫖娼", "卖淫", "强奸", "轮奸", "色情", "做爱", "性交",
+      "口交", "肛交", "鸡巴", "傻逼", "手淫", "自慰", "乱伦", "阳具",
+      "狗屎", "畜生", "杂种", "草泥马",
+    ]);
+    for (const e of parsed.entries) {
+      if (DEMOTED.has(e.surface)) {
+        e.weight = 18;
+        e.hasExplicitWeight = true;
+      }
+    }
     sources.push(parsed);
   }
 
