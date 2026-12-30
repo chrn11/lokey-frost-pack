@@ -1744,7 +1744,11 @@
       const ranked = Array.from(wordMaxW.entries())
         .filter(([txt]) => txt.length >= 1 && txt.length <= 3)
         .sort((a, b) => b[1] - a[1]);
-      for (let i = 0; i < Math.min(80000, ranked.length); i++) prefixSet.add(ranked[i][0]);
+      // Steady association expansion: every known 1-3 char word may act
+      // as an association prefix, not only the top 80k. The per-prefix
+      // cap below stays at 12, so this widens coverage without changing
+      // how many associations the keyboard is asked to show per prefix.
+      for (let i = 0; i < ranked.length; i++) prefixSet.add(ranked[i][0]);
 
       for (const entry of dedupCn.values()) {
         const txt = entry.surface;
@@ -1776,6 +1780,36 @@
           } else if (sc > prevCont.score) {
             prevCont.score = sc;
           }
+        }
+      }
+
+      // Optional association-only edges (e.g. conversational bigrams from
+      // the repository data files). These never enter the pinyin trie or
+      // jianpin index; they only add prefix -> continuation rows.
+      const assocEdges = options && Array.isArray(options.assocEdges) ? options.assocEdges : [];
+      for (const edge of assocEdges) {
+        if (!edge) continue;
+        const pref = edge.prefix;
+        const cont = edge.continuation;
+        const score = Math.round(Number(edge.score));
+        if (typeof pref !== "string" || typeof cont !== "string") continue;
+        if (pref.length < 1 || pref.length > 4) continue;
+        if (cont.length < 1 || cont.length > 4 || cont === pref) continue;
+        if (!Number.isFinite(score) || score < 120) continue;
+        if (edge.requireKnownPrefix && !prefixSet.has(pref)) continue;
+        const sc = Math.min(3200, score);
+        let rec = assocMap.get(pref);
+        if (!rec) {
+          const interned = internNewString(pref);
+          rec = { kOff: interned.sOff, kLen: interned.sLen, conts: new Map() };
+          assocMap.set(pref, rec);
+        }
+        const prevCont = rec.conts.get(cont);
+        if (!prevCont) {
+          const interned = internNewString(cont);
+          rec.conts.set(cont, { vOff: interned.sOff, vLen: interned.sLen, score: sc });
+        } else if (sc > prevCont.score) {
+          prevCont.score = sc;
         }
       }
 
