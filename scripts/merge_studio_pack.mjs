@@ -135,6 +135,24 @@ function loadConversationalAssocEdges() {
   return edges;
 }
 
+// Personal association edges maintained by the pack owner. These cover
+// phrases the user types often that no upstream corpus contains as a
+// whole (so word-splitting can never generate them).
+function loadCustomAssocEdges() {
+  const edges = [];
+  const customPath = path.join(repoRoot, "data", "custom-assoc.tsv");
+  if (!fs.existsSync(customPath)) return edges;
+  for (const raw of fs.readFileSync(customPath, "utf-8").split(/\r?\n/)) {
+    if (!raw || raw.startsWith("#")) continue;
+    const [prefix, continuation, scoreText] = raw.split("\t");
+    const score = Math.round(Number(scoreText));
+    if (!prefix || !continuation || !Number.isFinite(score) || score < 120) continue;
+    if (Array.from(prefix).length > 4 || Array.from(continuation).length > 4) continue;
+    edges.push({ prefix, continuation, score: Math.min(3200, score) });
+  }
+  return edges;
+}
+
 async function main() {
   const t0 = Date.now();
   const raw = fs.readFileSync(basePath);
@@ -211,8 +229,8 @@ async function main() {
   // Priority preset: raises the score cap (-2020) so high-frequency daily
   // words from rime-ice base and Sogou hot words rank higher, while the
   // cap still keeps them below the base pack's top everyday words.
-  const assocEdges = loadConversationalAssocEdges();
-  console.log(`Conversational association edges: ${assocEdges.length}`);
+  const assocEdges = [...loadConversationalAssocEdges(), ...loadCustomAssocEdges()];
+  console.log(`Conversational + custom association edges: ${assocEdges.length}`);
   const assocOnlySources = assocOnlySpecs.map(loadAssocOnlySource);
   const commonChars = loadCommonChars(commonCharsPath);
   const built = await Repacker.repackLokeypack(base, sources, {
