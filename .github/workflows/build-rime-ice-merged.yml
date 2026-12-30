@@ -1,4 +1,4 @@
-# 白霜（官方底座）+ 雾凇（rime-ice）+ 搜狗流行新词，不编译合包
+# 白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词 + 搜狗流行新词，不编译合包
 #
 # 用 Lokey 合包工坊（studio.lokeyink.com）同款核心 docs/repacker-core.js
 # 在 Node 里把雾凇三张表 + 搜狗 .scel 以专业优先档位 repack 进官方
@@ -50,12 +50,20 @@ jobs:
           cd /tmp && sed 's/rime-frost.lokeypack/base.lokeypack/' base.lokeypack.sha256 | sha256sum -c -
           echo "sha=$(cut -d' ' -f1 /tmp/base.lokeypack.sha256)" >> "$GITHUB_OUTPUT"
 
-      - name: Clone latest rime-ice （雾凇） and fetch Sogou hot words
+      - name: Clone latest rime-ice （雾凇）, wanxiang dicts and fetch Sogou hot words
         id: ice
         run: |
           git clone --depth 1 https://github.com/iDvel/rime-ice.git /tmp/rime-ice
           echo "sha=$(git -C /tmp/rime-ice rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "date=$(git -C /tmp/rime-ice log -1 --format=%cs)" >> "$GITHUB_OUTPUT"
+          git clone --depth 1 --filter=blob:none --sparse -b wanxiang \
+            https://github.com/amzxyz/rime-wanxiang.git /tmp/rime-wanxiang
+          git -C /tmp/rime-wanxiang sparse-checkout set dicts
+          echo "wanxiang_sha=$(git -C /tmp/rime-wanxiang rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "wanxiang_date=$(git -C /tmp/rime-wanxiang log -1 --format=%cs)" >> "$GITHUB_OUTPUT"
+          awk -F'\t' 'body && NF>=3 && $3>=1000 {print} /^\.\.\.$/ {body=1}' \
+            /tmp/rime-wanxiang/dicts/jichu.dict.yaml > /tmp/wanxiang-jichu-hi.dict.yaml
+          wc -l /tmp/wanxiang-jichu-hi.dict.yaml
           curl -sL -A "Mozilla/5.0" \
             "https://pinyin.sogou.com/d/dict/download_cell.php?id=4&name=%E7%BD%91%E7%BB%9C%E6%B5%81%E8%A1%8C%E6%96%B0%E8%AF%8D%E3%80%90%E5%AE%98%E6%96%B9%E6%8E%A8%E8%8D%90%E3%80%91&f=detail" \
             -o /tmp/sogou-hot.scel || true
@@ -67,6 +75,12 @@ jobs:
             /tmp/rime-ice/cn_dicts/base.dict.yaml
             /tmp/rime-ice/cn_dicts/ext.dict.yaml
             /tmp/rime-ice/cn_dicts/others.dict.yaml
+            /tmp/rime-wanxiang/dicts/diming.dict.yaml
+            /tmp/rime-wanxiang/dicts/mingren.dict.yaml
+            /tmp/rime-wanxiang/dicts/yiren.dict.yaml
+            /tmp/rime-wanxiang/dicts/duoyin.dict.yaml
+            /tmp/wanxiang-jichu-hi.dict.yaml
+            data/custom-words.dict.yaml
           )
           if [ -f /tmp/sogou-hot.scel ] && [ "$(stat -c%s /tmp/sogou-hot.scel)" -gt 10000 ]; then
             INPUTS+=(/tmp/sogou-hot.scel)
@@ -92,21 +106,24 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.sha }}
           ICE_SHA: ${{ steps.ice.outputs.sha }}
           ICE_DATE: ${{ steps.ice.outputs.date }}
+          WANXIANG_SHA: ${{ steps.ice.outputs.wanxiang_sha }}
+          WANXIANG_DATE: ${{ steps.ice.outputs.wanxiang_date }}
         run: |
           python3 - <<'PY' > /tmp/release_notes.md
           import json, os
           s = json.load(open("/tmp/studio_stats.json", encoding="utf-8"))
-          print("白霜（官方底座）+ 雾凇（rime-ice）+ 搜狗流行新词，经 Lokey 合包工坊核心（专业优先）自动合包，每周构建。")
+          print("白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词 + 搜狗流行新词，经 Lokey 合包工坊核心（专业优先）自动合包，每周构建。")
           print()
           print(f"- 官方白霜底座 SHA-256：`{os.environ['BASE_SHA']}`")
           print(f"- 雾凇基线：`{os.environ['ICE_SHA']}`（{os.environ['ICE_DATE']}），合并 base + ext + others")
+          print(f"- 万象基线：`{os.environ['WANXIANG_SHA']}`（{os.environ['WANXIANG_DATE']}），合并地名/名人/艺人/多音 + 基础表权重≥1000")
           print(f"- 合包净新增 {s['addedNewWords']:,} 条，提权 {s['updatedExistingWords']:,} 条")
           print(f"- 中文词条：{s['finalWords']:,} · 简拼索引：{s['finalJianpin']:,}")
           print(f"- 文件大小：{s['byteLength']:,} bytes（{s['byteLength']/1048576:.2f} MB）")
           print(f"- SHA-256：`{s['sha256']}`")
           PY
 
-          TITLE="白霜 + 雾凇 + 搜狗流行新词合并词库包（自动更新）"
+          TITLE="白霜 + 雾凇 + 万象 + 搜狗流行新词合并词库包（自动更新）"
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest \
               dist/rime-frost.lokeypack \
