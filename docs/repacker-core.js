@@ -1744,7 +1744,7 @@
       const ranked = Array.from(wordMaxW.entries())
         .filter(([txt]) => txt.length >= 1 && txt.length <= 3)
         .sort((a, b) => b[1] - a[1]);
-      for (let i = 0; i < Math.min(18000, ranked.length); i++) prefixSet.add(ranked[i][0]);
+      for (let i = 0; i < Math.min(80000, ranked.length); i++) prefixSet.add(ranked[i][0]);
 
       for (const entry of dedupCn.values()) {
         const txt = entry.surface;
@@ -1753,7 +1753,8 @@
         for (const k of [1, 2, 3]) {
           if (k >= tlen) continue;
           const pref = txt.slice(0, k);
-          if (!prefixSet.has(pref)) continue;
+          const isIdiomSplit = tlen === 4 && k === 2 && entry.weight >= 180;
+          if (!prefixSet.has(pref) && !isIdiomSplit) continue;
           const cont = txt.slice(k);
           if (!cont || cont.length > 3 || cont === pref) continue;
           if (pref.length === 1 && cont.length === 1 && entry.weight < 45) continue;
