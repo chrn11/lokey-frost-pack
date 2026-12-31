@@ -240,8 +240,12 @@ async function main() {
     baseWordAssociations: assocOnlySources.length > 0,
     commonChars,
     rareSingleCharDemotion: !!commonChars,
+    // Keep the base pack's homophone ordering: preset-cap boosting must
+    // not flatten a whole group to one tied score (wu bi -> 舞弊 first).
+    preserveBaseWordOrder: true,
   });
   console.log(`Demoted rare single chars: ${built.stats.demotedRareSingleChars}`);
+  console.log(`Base-order preserved adjustments: ${built.stats.orderPreservedAdjusted}`);
   console.log(`Repack done in ${Date.now() - tMerge}ms`);
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
