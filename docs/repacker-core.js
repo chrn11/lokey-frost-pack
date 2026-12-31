@@ -1449,10 +1449,13 @@
         const firstWord = baseView.getUint32(nBase + 8, true);
         for (let i = 0; i < wCount; i++) {
           const wBase = oldWordOff + (firstWord + i) * 8;
+          const baseScore = baseView.getInt16(wBase + 6, true);
           list.push({
             sOff: baseView.getUint32(wBase, true),
             sLen: baseView.getUint16(wBase + 4, true),
-            score: baseView.getInt16(wBase + 6, true),
+            score: baseScore,
+            baseScore,
+            baseRank: i,
             bytes: null, // resides in `baseUint8` `[oldPoolOff + sOff .. +sLen]`
           });
         }
@@ -1467,6 +1470,15 @@
     // Keep them searchable, but push every single character outside the
     // 8105 common set to the pack's minimum score (-15000, the compiler
     // floor), so they only surface when explicitly hunted for.
+    // Optional base-order preservation. The preset score cap flattens
+    // every high-weight homophone group to one tied score (e.g. wu bi:
+    // 无比/务必/舞弊/五笔 all hit the priority cap), so the app's
+    // sentence rerank picks among ties arbitrarily. When enabled, a
+    // boosted existing word may rise, but never past the word above it
+    // in the base pack minus their original score gap: the group shifts
+    // up as a whole with its internal order and gaps intact.
+    const preserveBaseWordOrder = !!(options && options.preserveBaseWordOrder);
+    let orderPreservedAdjusted = 0;
     const commonChars =
       options && typeof options.commonChars === "string" ? new Set(Array.from(options.commonChars)) : null;
     const demoteRareSingleChars = !!(options && options.rareSingleCharDemotion && commonChars);
@@ -1602,11 +1614,15 @@
       let finalScore = entry.scoreQ8;
       let refBytes = null;
 
+      let wordItem = matchedExisting;
       if (matchedExisting) {
         finalSOff = matchedExisting.sOff;
         finalSLen = matchedExisting.sLen;
         if (entry.scoreQ8 > matchedExisting.score) {
-          matchedExisting.score = entry.scoreQ8;
+          // Record the desired boosted score; the base-order pass below
+          // may hold it back so it cannot leapfrog the word above it.
+          matchedExisting.desiredScore = entry.scoreQ8;
+          if (!preserveBaseWordOrder) matchedExisting.score = entry.scoreQ8;
           updatedExistingWords++;
         } else {
           finalScore = matchedExisting.score;
@@ -1617,12 +1633,15 @@
         finalSOff = interned.sOff;
         finalSLen = interned.sLen;
         refBytes = interned.bytes;
-        wordsList.push({
+        wordItem = {
           sOff: finalSOff,
           sLen: finalSLen,
           score: finalScore,
+          baseScore: null,
+          baseRank: -1,
           bytes: refBytes,
-        });
+        };
+        wordsList.push(wordItem);
         addedNewWords++;
       }
 
@@ -1638,6 +1657,7 @@
           sLen: finalSLen,
           score: finalScore,
           bytes: refBytes || surfBytes,
+          wordItem,
         });
       }
     }
@@ -1650,6 +1670,32 @@
     virtualToFlat.fill(-1);
     const flatDepth = new Uint16Array(totalVirtualNodes);
     const flatMaxSubtree = new Int16Array(totalVirtualNodes);
+
+    // Base-order preservation pass: within each node, existing words
+    // keep their base-pack relative order and at least their original
+    // score gaps, however hard the preset cap boosts them.
+    if (preserveBaseWordOrder) {
+      for (const list of dirtyWords.values()) {
+        const existing = list
+          .filter((item) => item.baseScore !== null && item.baseScore !== undefined)
+          .sort((a, b) => a.baseRank - b.baseRank);
+        let prevBaseScore = null;
+        let prevFinalScore = null;
+        for (const item of existing) {
+          const desired = item.desiredScore !== undefined ? item.desiredScore : item.score;
+          let final = desired;
+          if (prevFinalScore !== null) {
+            const gap = Math.max(0, prevBaseScore - item.baseScore);
+            final = Math.min(desired, prevFinalScore - gap);
+          }
+          if (final < -15000) final = -15000;
+          if (final < desired) orderPreservedAdjusted++;
+          item.score = final;
+          prevBaseScore = item.baseScore;
+          prevFinalScore = final;
+        }
+      }
+    }
 
     // Finalize all dirty word arrays once before DFS
     for (const [nodeId, list] of dirtyWords.entries()) {
@@ -1998,7 +2044,9 @@
           combined.push({
             sOff: addedItems[j].sOff,
             sLen: addedItems[j].sLen,
-            score: addedItems[j].score,
+            // Read the word item's final score so base-order adjustment
+            // applies to the jianpin index too, not just the trie.
+            score: addedItems[j].wordItem ? addedItems[j].wordItem.score : addedItems[j].score,
           });
         }
         combined.sort((a, b) => b.score - a.score);
@@ -2262,6 +2310,7 @@
         assocCount: finalAssocCount,
         baseAssocCount: info.assocCount,
         demotedRareSingleChars,
+        orderPreservedAdjusted,
         hasGrammar: info.hasGram,
         gramBytes: info.gramLen,
         gramContexts: info.gramContextCount,
