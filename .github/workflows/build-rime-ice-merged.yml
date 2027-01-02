@@ -1,15 +1,45 @@
-# 白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词 + 搜狗流行新词，不编译合包
+# 白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词 + 搜狗流行新词，免编译合包与回归校验
 #
-# 用 Lokey 合包工坊（studio.lokeyink.com）同款核心 docs/repacker-core.js
-# 在 Node 里把雾凇三张表 + 搜狗 .scel 以专业优先档位 repack 进官方
-# 白霜成品包，等于把工坊网页的手动三步自动化。全程约 1 分钟。
-# 每周一凌晨（北京时间）自动运行，发布到固定 tag 为 latest 的 Release，
-# 快捷指令下载地址不变。
+# - push / pull_request：自动执行干跑构建 + 全套单元/回归校验，不发布 Release（取代临时 test-*.yml）。
+# - schedule（每周一北京时间 04:17）：检测到上游或本仓输入变化时自动构建、校验并发布到固定 tag `latest`。
+# - workflow_dispatch：支持 `publish=false` 手动干跑，以及 `force_publish=true` 强制覆盖发布。
 
-name: Build Lokey Pack with Rime-Ice
+name: Build & Verify Merged Lokey Pack
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/repacker-core.js"
+      - "scripts/merge_studio_pack.mjs"
+      - "scripts/build_merged_pack.sh"
+      - "scripts/verify_lokeypack.py"
+      - "scripts/verify_merged_pack.py"
+      - "scripts/test_web_repacker.mjs"
+      - "data/**"
+      - ".github/workflows/build-rime-ice-merged.yml"
+  pull_request:
+    paths:
+      - "docs/repacker-core.js"
+      - "scripts/merge_studio_pack.mjs"
+      - "scripts/build_merged_pack.sh"
+      - "scripts/verify_lokeypack.py"
+      - "scripts/verify_merged_pack.py"
+      - "scripts/test_web_repacker.mjs"
+      - "data/**"
+      - ".github/workflows/build-rime-ice-merged.yml"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to the fixed 'latest' Release (uncheck for dry-run verification)"
+        required: false
+        default: true
+        type: boolean
+      force_publish:
+        description: "Force rebuild & publish even if upstream and local inputs are unchanged"
+        required: false
+        default: false
+        type: boolean
   schedule:
     # UTC 周日 20:17 = 北京时间周一 04:17，每周跑一次
     - cron: "17 20 * * 0"
@@ -18,12 +48,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-rime-ice-merged
+  group: build-rime-ice-merged-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Studio repack official base + rime-ice + sogou & publish
+    name: Build, verify & optionally publish merged pack
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -35,98 +65,81 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Set up Python 3 (verify only)
+      - name: Set up Python 3 (verification)
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Download official base pack （官方白霜底座）
-        id: base
-        run: |
-          curl -sL -o /tmp/base.lokeypack \
-            https://packs.lokeyink.com/latest/rime-frost.lokeypack
-          curl -sL -o /tmp/base.lokeypack.sha256 \
-            https://packs.lokeyink.com/latest/rime-frost.lokeypack.sha256
-          cd /tmp && sed 's/rime-frost.lokeypack/base.lokeypack/' base.lokeypack.sha256 | sha256sum -c -
-          echo "sha=$(cut -d' ' -f1 /tmp/base.lokeypack.sha256)" >> "$GITHUB_OUTPUT"
-
-      - name: Clone latest rime-ice （雾凇）, wanxiang dicts and fetch Sogou hot words
-        id: ice
-        run: |
-          git clone --depth 1 https://github.com/iDvel/rime-ice.git /tmp/rime-ice
-          echo "sha=$(git -C /tmp/rime-ice rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "date=$(git -C /tmp/rime-ice log -1 --format=%cs)" >> "$GITHUB_OUTPUT"
-          git clone --depth 1 --filter=blob:none --sparse -b wanxiang \
-            https://github.com/amzxyz/rime-wanxiang.git /tmp/rime-wanxiang
-          git -C /tmp/rime-wanxiang sparse-checkout set dicts
-          echo "wanxiang_sha=$(git -C /tmp/rime-wanxiang rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "wanxiang_date=$(git -C /tmp/rime-wanxiang log -1 --format=%cs)" >> "$GITHUB_OUTPUT"
-          awk -F'\t' 'body && NF>=3 && $3>=1000 {print} /^\.\.\.$/ {body=1}' \
-            /tmp/rime-wanxiang/dicts/jichu.dict.yaml > /tmp/wanxiang-jichu-hi.dict.yaml
-          wc -l /tmp/wanxiang-jichu-hi.dict.yaml
-          curl -sL -A "Mozilla/5.0" \
-            "https://pinyin.sogou.com/d/dict/download_cell.php?id=4&name=%E7%BD%91%E7%BB%9C%E6%B5%81%E8%A1%8C%E6%96%B0%E8%AF%8D%E3%80%90%E5%AE%98%E6%96%B9%E6%8E%A8%E8%8D%90%E3%80%91&f=detail" \
-            -o /tmp/sogou-hot.scel || true
-          ls -l /tmp/sogou-hot.scel || true
-
-      - name: Studio repack (no compile)
-        run: |
-          INPUTS=(
-            /tmp/rime-ice/cn_dicts/base.dict.yaml
-            /tmp/rime-ice/cn_dicts/ext.dict.yaml
-            /tmp/rime-ice/cn_dicts/others.dict.yaml
-            /tmp/rime-wanxiang/dicts/diming.dict.yaml
-            /tmp/rime-wanxiang/dicts/mingren.dict.yaml
-            /tmp/rime-wanxiang/dicts/yiren.dict.yaml
-            /tmp/rime-wanxiang/dicts/duoyin.dict.yaml
-            /tmp/wanxiang-jichu-hi.dict.yaml
-            data/custom-words.dict.yaml
-          )
-          if [ -f /tmp/sogou-hot.scel ] && [ "$(stat -c%s /tmp/sogou-hot.scel)" -gt 10000 ]; then
-            INPUTS+=(/tmp/sogou-hot.scel)
-          else
-            echo "::warning::Sogou scel download invalid; building without hot words"
-          fi
-          node --max-old-space-size=4096 scripts/merge_studio_pack.mjs \
-            --assoc-only /tmp/rime-wanxiang/dicts/jichu.dict.yaml:500 \
-            --assoc-only /tmp/rime-ice/cn_dicts/tencent.dict.yaml:350 \
-            --common-chars /tmp/rime-ice/cn_dicts/8105.dict.yaml \
-            /tmp/base.lokeypack \
-            dist/rime-frost.lokeypack \
-            /tmp/studio_stats.json \
-            "${INPUTS[@]}"
-
-      - name: Verify pack integrity
-        run: |
-          python3 scripts/verify_lokeypack.py \
-            --require-gram \
-            dist/rime-frost.lokeypack \
-            --sha256-file dist/rime-frost.lokeypack.sha256
-
-      - name: Publish to fixed "latest" release
+      - name: Determine publish mode & previous release fingerprint
+        id: mode
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE_SHA: ${{ steps.base.outputs.sha }}
-          ICE_SHA: ${{ steps.ice.outputs.sha }}
-          ICE_DATE: ${{ steps.ice.outputs.date }}
-          WANXIANG_SHA: ${{ steps.ice.outputs.wanxiang_sha }}
-          WANXIANG_DATE: ${{ steps.ice.outputs.wanxiang_date }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_FORCE: ${{ inputs.force_publish }}
+        run: |
+          SHOULD_PUBLISH="false"
+          if [[ "${EVENT_NAME}" == "schedule" ]]; then
+            SHOULD_PUBLISH="true"
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_PUBLISH}" != "false" ]]; then
+            SHOULD_PUBLISH="true"
+          fi
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+
+          PREV_FP=""
+          if [[ "${SHOULD_PUBLISH}" == "true" && "${INPUT_FORCE}" != "true" ]]; then
+            BODY="$(gh release view latest --json body --jq '.body' 2>/dev/null || true)"
+            PREV_FP="$(printf '%s\n' "${BODY}" | sed -n 's/.*<!-- build-fingerprint:\([0-9a-f]\{64\}\) -->.*/\1/p' | head -n 1)"
+          fi
+          echo "prev_fingerprint=${PREV_FP}" >> "$GITHUB_OUTPUT"
+          echo "Mode: event=${EVENT_NAME} should_publish=${SHOULD_PUBLISH} prev_fp=${PREV_FP:-none}"
+
+      - name: Build & verify merged .lokeypack
+        id: build
+        run: |
+          ARGS=(
+            --work-dir /tmp/lokey-merged-work
+            --out-pack dist/rime-frost.lokeypack
+            --meta-out /tmp/build_meta.json
+            --stats-out /tmp/studio_stats.json
+          )
+          if [[ -n "${{ steps.mode.outputs.prev_fingerprint }}" ]]; then
+            ARGS+=(--check-unchanged "${{ steps.mode.outputs.prev_fingerprint }}")
+          fi
+          bash scripts/build_merged_pack.sh "${ARGS[@]}"
+          CHANGED="$(python3 -c 'import json; print("true" if json.load(open("/tmp/build_meta.json"))["changed"] else "false")')"
+          echo "changed=${CHANGED}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to fixed "latest" release
+        if: steps.mode.outputs.should_publish == 'true' && steps.build.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 - <<'PY' > /tmp/release_notes.md
-          import json, os
-          s = json.load(open("/tmp/studio_stats.json", encoding="utf-8"))
-          print("白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词 + 搜狗流行新词，经 Lokey 合包工坊核心（专业优先）自动合包，每周构建。")
+          import json
+          m = json.load(open("/tmp/build_meta.json", encoding="utf-8"))
+          s = m["stats"]
+          sogou_part = " + 搜狗流行新词" if m["sogou_included"] else "（本次跳过搜狗热词：上游下载不可用）"
+          print(f"白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词{sogou_part}，按语料尺度归一化合包 + 三源现代单字校准 + 首候选防劫持，每周构建。")
           print()
-          print(f"- 官方白霜底座 SHA-256：`{os.environ['BASE_SHA']}`")
-          print(f"- 雾凇基线：`{os.environ['ICE_SHA']}`（{os.environ['ICE_DATE']}），合并 base + ext + others")
-          print(f"- 万象基线：`{os.environ['WANXIANG_SHA']}`（{os.environ['WANXIANG_DATE']}），合并地名/名人/艺人/多音 + 基础表权重≥1000")
-          print(f"- 合包净新增 {s['addedNewWords']:,} 条，提权 {s['updatedExistingWords']:,} 条")
-          print(f"- 中文词条：{s['finalWords']:,} · 简拼索引：{s['finalJianpin']:,} · 联想：{s['assocCount']:,}")
+          print(f"- 官方白霜底座 SHA-256：`{m['base_sha']}`")
+          print(f"- 雾凇基线：`{m['ice_sha']}`（{m['ice_date']}），归一化合并 base + 长尾 ext/others；8105 生僻单字降权；tencent 仅作联想增强")
+          print(f"- 万象基线：`{m['wanxiang_sha']}`（{m['wanxiang_date']}），保留原权重合并地名/名人/艺人/多音 + 归一化基础表≥1000；zi 参与单字校准；全量基础表仅作联想增强")
+          print(f"- 搜狗网络流行新词：{'已合并（补缺不抢常用词首位）' if m['sogou_included'] else '本次未合并（上游下载校验失败已自动降级跳过）'}")
+          print(
+              f"- 合包净新增 {s['addedNewWords']:,} 条（防劫持护栏约束 {s.get('newWordsGuarded', 0):,} 条，单字三源校准 {s.get('singleCharSyllablesReordered', 0)} 个音节，"
+              f"生僻单字降权 {s['demotedRareSingleChars']:,} 条，虚词/常用词校准 {s['scoreOverridesApplied']} 条，英文提权 {s['englishBoostApplied']} 条）"
+          )
+          print(f"- 中文词条：{s['finalWords']:,} · 简拼索引：{s['finalJianpin']:,} · 英文/混输：{s['finalEnglish']:,} · 联想：{s['assocCount']:,}")
           print(f"- 文件大小：{s['byteLength']:,} bytes（{s['byteLength']/1048576:.2f} MB）")
           print(f"- SHA-256：`{s['sha256']}`")
+          print()
+          print(f"<!-- build-fingerprint:{m['fingerprint']} -->")
           PY
 
-          TITLE="白霜 + 雾凇 + 万象 + 搜狗流行新词合并词库包（自动更新）"
+          SOGOU_TITLE="$(python3 -c 'import json; print(" + 搜狗流行新词" if json.load(open("/tmp/build_meta.json"))["sogou_included"] else "")')"
+          TITLE="白霜 + 雾凇 + 万象${SOGOU_TITLE}合并词库包（自动更新）"
+
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest \
               dist/rime-frost.lokeypack \
