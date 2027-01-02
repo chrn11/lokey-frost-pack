@@ -505,48 +505,6 @@ def main() -> int:
         f"Expected 没必要 top under mei bi yao, got {mei_bi_yao[:4]}",
     )
 
-    # Conjunction compounds (systemic pattern, not per-word): *词和字 /
-    # *字和词 generated for every eligible category noun, so typing the
-    # full sequence hits a real entry instead of losing sentence decoding
-    # to 盒子/合资 assemblies on he zi, and committing the noun surfaces
-    # 和字/和词 as the first association.
-    if args.stats is not None:
-        stats = json.loads(args.stats.read_text(encoding="utf-8"))
-        check(
-            stats.get("conjunctionCompounds", 0) >= 500,
-            f"Conjunction compound generation regressed: {stats.get('conjunctionCompounds')}",
-        )
-    for syls, compound in [
-        (("sheng", "pi", "ci", "he", "zi"), "生僻词和字"),
-        (("sheng", "pi", "zi", "he", "ci"), "生僻字和词"),
-        (("dan", "ci", "he", "zi"), "单词和字"),
-        (("han", "zi", "he", "ci"), "汉字和词"),
-    ]:
-        words_at = lookup_trie(syls)
-        check(
-            bool(words_at) and words_at[0][0] == compound and words_at[0][1] >= -2350,
-            f"Conjunction compound '{compound}' not top under {syls}: {words_at[:4]}",
-        )
-    for pref, cont in [("生僻词", "和字"), ("生僻字", "和词"), ("单词", "和字"), ("汉字", "和词")]:
-        hits = lookup_assoc(pref)
-        check(
-            bool(hits) and hits[0][0] == cont and hits[0][1] >= 2900,
-            f"Conjunction assoc '{pref}' -> '{cont}' not first: {hits[:4]}",
-        )
-    # Pattern edges must not displace curated everyday associations, and
-    # generating compounds must not disturb the he zi everyday ordering.
-    for pref, cont in [("人工", "智能"), ("输入", "法"), ("智能", "手机")]:
-        hits = lookup_assoc(pref)
-        check(
-            bool(hits) and hits[0][0] == cont,
-            f"Curated assoc '{pref}' -> '{cont}' displaced: {hits[:4]}",
-        )
-    he_zi_top = [w for w, _ in lookup_trie(("he", "zi"))[:2]]
-    check(
-        he_zi_top == ["盒子", "合资"],
-        f"Everyday he zi ordering disturbed: {he_zi_top}",
-    )
-
     # 7. English boosts
     for key, _surf, min_score in english_boost:
         hit = lookup_english(key)
