@@ -1577,6 +1577,11 @@
       // competition (the -39k assoc drop of 2027-01-02).
       const assocWeightFloor =
         srcOpts && Number.isFinite(srcOpts.assocWeightFloor) ? srcOpts.assocWeightFloor : 0;
+      const skipAssoc = !!(srcOpts && srcOpts.skipAssoc);
+      const assocWeightScale =
+        srcOpts && Number.isFinite(srcOpts.assocWeightScale) && srcOpts.assocWeightScale >= 0
+          ? srcOpts.assocWeightScale
+          : weightScale;
       // Systemic tail cap for near-zero-weight long entries (village names,
       // encyclopedia fragments): a source may cap entries at/below a raw
       // weight threshold with at least N characters to a deep-tail score,
@@ -1648,10 +1653,20 @@
         if (rareCap !== null && scoreQ8 > rareCap) scoreQ8 = rareCap;
         const itemJpScoreQ8 =
           jianpinScoreCapQ8 !== null ? Math.min(scoreQ8, jianpinScoreCapQ8) : scoreQ8;
-        const assocWeight = Math.max(
-          item.hasExplicitWeight && item.weight > 0 ? item.weight : 320,
-          assocWeightFloor
-        );
+        const belowLowThreshold =
+          lowWeightLongCapQ8 !== null &&
+          item.hasExplicitWeight &&
+          !(item.weight > lowWeightThreshold);
+        let assocWeight = 0;
+        if (!skipAssoc) {
+          const scaledW =
+            item.hasExplicitWeight && item.weight > 0
+              ? item.weight * assocWeightScale
+              : 320;
+          // Never inflate near-zero-weight entries (e.g. 71k diming villages at w<=10)
+          // with assocWeightFloor; unweighted sources (like .scel) still receive it.
+          assocWeight = !belowLowThreshold ? Math.max(scaledW, assocWeightFloor) : scaledW;
+        }
         const key = item.surface + "\x00" + sylIds.join(",");
         const prev = dedupCn.get(key);
         if (!prev) {
@@ -2331,10 +2346,13 @@
 
       const wordMaxW = new Map();
       for (const entry of dedupCn.values()) {
-        if (entry.weight > (wordMaxW.get(entry.surface) || 0)) {
+        if (entry.weight >= 15 && entry.weight > (wordMaxW.get(entry.surface) || 0)) {
           wordMaxW.set(entry.surface, entry.weight);
         }
       }
+      const noisyDeVerbPrefixes = new Set([
+        "跑", "走", "写", "看", "吃", "睡", "飞", "跳", "打", "做", "说", "唱", "游", "骑",
+      ]);
       const prefixSet = new Set(assocMap.keys());
       const ranked = Array.from(wordMaxW.entries())
         .filter(([txt]) => {
@@ -2369,6 +2387,11 @@
         const chars = useChars ? Array.from(txt) : null;
         const tlen = useChars ? chars.length : txt.length;
         if (tlen < 2 || tlen > 6) return;
+        if (commonChars) {
+          for (let i = 0; i < tlen; i++) {
+            if (!commonChars.has(useChars ? chars[i] : txt[i])) return;
+          }
+        }
         const rawScore = Math.max(10, Math.min(2200, Math.round(Math.log10(weight + 1) * 320)));
         const sc = scoreCap ? Math.min(rawScore, scoreCap) : rawScore;
         for (const k of [1, 2, 3]) {
@@ -2380,6 +2403,7 @@
           if (contLen < 1 || contLen > 3) continue;
           const cont = useChars ? chars.slice(k).join("") : txt.slice(k);
           if (!cont || cont === pref) continue;
+          if (cont === "的" && noisyDeVerbPrefixes.has(pref)) continue;
           if (k === 1 && contLen === 1 && weight < 45) continue;
           if (contLen >= 2) {
             const cw = wordMaxW.get(cont);

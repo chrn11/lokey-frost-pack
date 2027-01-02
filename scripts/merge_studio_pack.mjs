@@ -331,9 +331,9 @@ async function main() {
       // everyday words already in the base pack.
       parsed.scoreOptions = {
         fixedScoreQ8: -2920,
-        // Candidate score lowered vs old weight=5000, but association
-        // edges keep their old strength (see core assocWeightFloor).
-        assocWeightFloor: 5000,
+        // Keep modest association coverage (~889) without displacing
+        // everyday base-pack associations.
+        assocWeightFloor: 600,
         allowBeatBaseTop: false,
         allowBoostExisting: false,
       };
@@ -341,6 +341,9 @@ async function main() {
       // rime-ice ext carries ~339k flat weight=100 long-tail entries.
       parsed.scoreOptions = {
         fixedScoreQ8: -3550,
+        // Flat weight=100 scales to 40 (~516) so ext only fills empty assoc
+        // slots instead of beating everyday base associations.
+        assocWeightScale: 0.4,
         // Flat-weight long tail: 3+ char entries go to deep tail so fuzzy
         // matching cannot surface encyclopedia fragments as runner-ups.
         // GSEG-mined phrases re-enter via gseg4 source at higher score.
@@ -354,6 +357,7 @@ async function main() {
       // Variant/dialect/mispronunciation fallback readings.
       parsed.scoreOptions = {
         fixedScoreQ8: -3500,
+        assocWeightScale: 0.4,
         lowWeightLongCapQ8: -4200,
         lowWeightThreshold: 100,
         lowWeightMinLen: 3,
@@ -369,9 +373,9 @@ async function main() {
         minScoreQ8: -3850,
         maxScoreQ8: -2950,
         defaultScoreQ8: -3550,
-        // Old weight floor 1000 also fed association generation; keep
-        // assoc strength without re-inflating candidate scores.
-        assocWeightFloor: 1000,
+        // Modest assoc floor (~833) for notable proper nouns; entries at/below
+        // lowWeightThreshold (71k villages at w<=10) bypass this floor in core.
+        assocWeightFloor: 400,
         // Near-zero-weight long proper nouns (71k diming villages at
         // weight<=10) belong in deep tail, not fuzzy runner-up slots.
         lowWeightLongCapQ8: -5000,
@@ -405,6 +409,9 @@ async function main() {
         // Decouple jianpin score from the tiered Trie floor so 98k GSEG4
         // phrases do not hijack everyday 4-letter acronyms (bhys/bksy/yxyy).
         jianpinScoreCapQ8: -3200,
+        // Keep artificial tiered weights (60726/38730/24703) out of the assoc
+        // table; the underlying source dicts already provide real assoc edges.
+        skipAssoc: true,
         allowBeatBaseTop: false,
         // Most mined phrases already exist in the base pack at low scores;
         // without this the tiered floor only reaches newly added entries.

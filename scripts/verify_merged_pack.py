@@ -286,8 +286,11 @@ def main() -> int:
     prev_k = b""
     out_of_order = 0
     fffd_edges: list[str] = []
+    high_score_village_assoc = 0
+    village_tails = ("村", "乡", "镇", "屯", "堡")
+    special_pref_bytes = b"!:=~@$#"
     for i in range(assoc_count):
-        k_off, v_off, k_len, v_len, _, _ = struct.unpack_from("<IIHHhH", mv, assoc_off + i * 16)
+        k_off, v_off, k_len, v_len, sc, _ = struct.unpack_from("<IIHHhH", mv, assoc_off + i * 16)
         kb = bytes(mv[pool_off + k_off : pool_off + k_off + k_len])
         vb = bytes(mv[pool_off + v_off : pool_off + v_off + v_len])
         if kb < prev_k:
@@ -296,6 +299,10 @@ def main() -> int:
         if b"\xef\xbf\xbd" in kb or b"\xef\xbf\xbd" in vb:
             if len(fffd_edges) < 5:
                 fffd_edges.append(f"{kb.decode('utf-8', 'replace')}->{vb.decode('utf-8', 'replace')}")
+        if sc >= 800 and kb and kb[0] not in special_pref_bytes:
+            vs = vb.decode("utf-8", "ignore")
+            if len(vs) >= 2 and vs[-1] in village_tails:
+                high_score_village_assoc += 1
     check(out_of_order == 0, f"Assoc table has {out_of_order} out-of-UTF8-order transitions")
     check(len(fffd_edges) == 0, f"Assoc table contains U+FFFD mojibake edges: {fffd_edges}")
 
@@ -458,12 +465,70 @@ def main() -> int:
         f"Unexpected 2-char ('mei', 'shi') top-3 ordering: {mei_shi_top3}",
     )
 
-    # Association count floor: candidate-score calibration must not silently
-    # delete association edges again (1,102,638 -> 1,063,245 on 2027-01-02
-    # when scel/specialized assoc weights were lowered with candidate scores).
+    # Association count floor & quality guards: after normalizing external assoc
+    # weights, skipping GSEG4 artificial tiered weights, blocking w<=10 village
+    # inflation (~28k bogus edges removed), and enforcing 8105 char filtering,
+    # healthy merged assoc sits around ~1.00M (vs 419k base).
     check(
-        assoc_count >= 1080000,
-        f"Association count regressed below floor: {assoc_count} < 1080000",
+        assoc_count >= 950000,
+        f"Association count regressed below floor: {assoc_count} < 950000",
+    )
+    check(
+        high_score_village_assoc <= 300,
+        f"High-score (>=800) village/town assoc edges regressed: {high_score_village_assoc} > 300",
+    )
+    for bad_pref, bad_cont in [
+        ("一碗", "泉村"),
+        ("丁兰", "集村"),
+        ("东成", "瀬村"),
+        ("万俟", "卨"),
+        ("优波", "毱多"),
+    ]:
+        bad_hits = [w for w, _ in lookup_assoc(bad_pref)]
+        check(
+            bad_cont not in bad_hits,
+            f"Polluted/non-8105 assoc edge reappeared: {bad_pref}->{bad_cont} in {bad_hits[:6]}",
+        )
+
+    # Everyday high-frequency association quality assertions
+    for pref, required_top6, forbidden_top8 in [
+        ("微信", ["公众号", "支付", "群"], []),
+        ("苹果", ["手机", "公司"], ["华为"]),
+        ("吃饭", ["的", "了"], []),
+        ("实在", ["是", "不", "太", "不行"], ["是美"]),
+        ("手机", ["的", "上", "里"], []),
+        ("电脑", ["上", "的", "里"], []),
+    ]:
+        hits = [w for w, _ in lookup_assoc(pref)]
+        top6 = hits[:6]
+        top8 = hits[:8]
+        for req in required_top6:
+            check(
+                req in top6,
+                f"Expected '{req}' in top-6 assoc for '{pref}', got {top6}",
+            )
+        for bad in forbidden_top8:
+            check(
+                bad not in top8,
+                f"Unexpected polluted assoc '{bad}' in top-8 for '{pref}', got {top8}",
+            )
+
+    for pref, allowed_top1 in [
+        ("上", ("的", "面")),
+        ("非", ("常",)),
+        ("专", ("业",)),
+        ("生", ("活",)),
+        ("用", ("户",)),
+    ]:
+        hits = [w for w, _ in lookup_assoc(pref)]
+        check(
+            bool(hits) and hits[0] in allowed_top1,
+            f"Assoc Top-1 regressed for '{pref}': expected in {allowed_top1}, got {hits[:4]}",
+        )
+    lao_top3 = [w for w, _ in lookup_assoc("老")[:3]]
+    check(
+        "师" in lao_top3,
+        f"Expected '师' in top-3 assoc for '老', got {lao_top3}",
     )
 
     # Near-zero-weight long tail must stay in deep tail (systemic cap, not
