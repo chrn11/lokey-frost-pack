@@ -1,0 +1,14 @@
+# 英文常用词提权：小写键<Tab>显示形<Tab>强制分数
+# 只放用户生态相关词，提到中文拼词压不过的量级（约 -1400~-1600）。
+icloud	iCloud	-1450
+iphone	iPhone	-1450
+ios	iOS	-1400
+ipad	iPad	-1500
+mac	Mac	-1500
+apple	Apple	-1500
+airpods	AirPods	-1550
+macbook	MacBook	-1550
+siri	Siri	-1600
+pro	Pro	-1550
+max	Max	-1600
+github	GitHub	-1500
