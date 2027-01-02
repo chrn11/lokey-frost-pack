@@ -247,14 +247,21 @@
     return val;
   }
 
-  function calibrateScoreQ8(rawWeight, hasExplicitWeight, presetName) {
+  function calibrateScoreQ8(rawWeight, hasExplicitWeight, presetName, capOverrideQ8) {
     const preset = WEIGHT_PRESETS[presetName] || WEIGHT_PRESETS.balanced;
     if (!hasExplicitWeight || !(rawWeight > 0)) {
       return preset.defaultScoreQ8;
     }
     const logP = Math.log10(Math.max(rawWeight, 1e-4) / NORM_Z);
     const rawQ8 = Math.round(logP * 512.0) + preset.scaleOffsetQ8;
-    return clamp(rawQ8, preset.minScoreQ8, preset.maxScoreQ8);
+    // A source declaring maxScoreQ8 above the preset cap (e.g. GSEG
+    // collocations at -2100 under balanced -2320) must actually be able
+    // to reach it; otherwise the preset silently re-caps the source.
+    const capQ8 =
+      Number.isFinite(capOverrideQ8) && capOverrideQ8 > preset.maxScoreQ8
+        ? capOverrideQ8
+        : preset.maxScoreQ8;
+    return clamp(rawQ8, preset.minScoreQ8, capQ8);
   }
 
   /**
@@ -1561,6 +1568,29 @@
         srcOpts && Number.isFinite(srcOpts.defaultScoreQ8) ? Math.round(srcOpts.defaultScoreQ8) : null;
       const allowBeatBaseTop = !!(srcOpts && srcOpts.allowBeatBaseTop);
       const allowBoostExisting = !!(srcOpts && srcOpts.allowBoostExisting);
+      // Association generation uses raw entry weight, decoupled from the
+      // calibrated candidate score. Sources whose candidate scores were
+      // deliberately lowered (hot words, proper nouns) may declare an
+      // assocWeightFloor so their association edges keep the strength they
+      // had before candidate-score calibration; without it, lowering
+      // candidate scores silently deletes association edges in cap-12
+      // competition (the -39k assoc drop of 2027-01-02).
+      const assocWeightFloor =
+        srcOpts && Number.isFinite(srcOpts.assocWeightFloor) ? srcOpts.assocWeightFloor : 0;
+      // Systemic tail cap for near-zero-weight long entries (village names,
+      // encyclopedia fragments): a source may cap entries at/below a raw
+      // weight threshold with at least N characters to a deep-tail score,
+      // so fuzzy matching cannot surface them as runner-up candidates.
+      // Entries also present in a stronger source keep that source's score
+      // via dedup max; nothing is deleted.
+      const lowWeightLongCapQ8 =
+        srcOpts && Number.isFinite(srcOpts.lowWeightLongCapQ8)
+          ? Math.round(srcOpts.lowWeightLongCapQ8)
+          : null;
+      const lowWeightThreshold =
+        srcOpts && Number.isFinite(srcOpts.lowWeightThreshold) ? srcOpts.lowWeightThreshold : 0;
+      const lowWeightMinLen =
+        srcOpts && Number.isFinite(srcOpts.lowWeightMinLen) ? srcOpts.lowWeightMinLen : 3;
 
       for (let i = 0; i < src.entries.length; i++) {
         const item = src.entries[i];
@@ -1592,13 +1622,24 @@
         } else if (!item.hasExplicitWeight || !(item.weight > 0)) {
           scoreQ8 = srcDefaultQ8 !== null ? srcDefaultQ8 : preset.defaultScoreQ8;
         } else {
-          scoreQ8 = calibrateScoreQ8(item.weight * weightScale, true, presetName);
+          scoreQ8 = calibrateScoreQ8(item.weight * weightScale, true, presetName, srcMaxQ8);
         }
         if (srcMinQ8 !== null && scoreQ8 < srcMinQ8) scoreQ8 = srcMinQ8;
         if (srcMaxQ8 !== null && scoreQ8 > srcMaxQ8) scoreQ8 = srcMaxQ8;
+        if (
+          lowWeightLongCapQ8 !== null &&
+          Array.from(item.surface).length >= lowWeightMinLen &&
+          (!item.hasExplicitWeight || !(item.weight > lowWeightThreshold)) &&
+          scoreQ8 > lowWeightLongCapQ8
+        ) {
+          scoreQ8 = lowWeightLongCapQ8;
+        }
         const rareCap = rareSingleCharScoreCap(item.surface);
         if (rareCap !== null && scoreQ8 > rareCap) scoreQ8 = rareCap;
-        const assocWeight = item.hasExplicitWeight && item.weight > 0 ? item.weight : 320;
+        const assocWeight = Math.max(
+          item.hasExplicitWeight && item.weight > 0 ? item.weight : 320,
+          assocWeightFloor
+        );
         const key = item.surface + "\x00" + sylIds.join(",");
         const prev = dedupCn.get(key);
         if (!prev) {
