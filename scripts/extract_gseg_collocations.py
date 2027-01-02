@@ -36,14 +36,16 @@ FLAT_WEIGHT = 450
 # which loses whole-sentence decoding to 2+2 splits of common words
 # (e.g. 一件美事 -3194 vs 一件+美食 on device, despite winning a naive
 # score sum). Emitting a tiered weight floor instead lands mined phrases
-# at roughly -2350 / -2450 / -2550 after the wrapper's NORM_Z scaling
+# at roughly -2150 / -2250 / -2350 after the wrapper's NORM_Z scaling
+# (raised +200 on 2027-01-02: at -2450 一件美事 reached #2 on device but
+# still lost whole-sentence decoding to the 一件+美食 assembly)
 # (weight * 2.28e8/9.6e8, score = log10(w/NORM_Z)*512), high enough to
 # compete as a whole word, while guardBaseTopWords still keeps them
 # below established base-pack idioms in the same syllable group.
 GSEG_WEIGHT_FLOORS = (
-    (320, 24685),  # -> about -2350
-    (250, 15744),  # -> about -2450
-    (0, 10042),    # -> about -2550
+    (320, 60726),  # -> about -2150
+    (250, 38730),  # -> about -2250
+    (0, 24703),    # -> about -2350
 )
 
 
