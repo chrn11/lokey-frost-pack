@@ -309,6 +309,9 @@ async function main() {
       // everyday words already in the base pack.
       parsed.scoreOptions = {
         fixedScoreQ8: -2920,
+        // Candidate score lowered vs old weight=5000, but association
+        // edges keep their old strength (see core assocWeightFloor).
+        assocWeightFloor: 5000,
         allowBeatBaseTop: false,
         allowBoostExisting: false,
       };
@@ -316,6 +319,12 @@ async function main() {
       // rime-ice ext carries ~339k flat weight=100 long-tail entries.
       parsed.scoreOptions = {
         fixedScoreQ8: -3550,
+        // Flat-weight long tail: 3+ char entries go to deep tail so fuzzy
+        // matching cannot surface encyclopedia fragments as runner-ups.
+        // GSEG-mined phrases re-enter via gseg4 source at higher score.
+        lowWeightLongCapQ8: -4200,
+        lowWeightThreshold: 100,
+        lowWeightMinLen: 3,
         allowBeatBaseTop: false,
         allowBoostExisting: false,
       };
@@ -323,6 +332,9 @@ async function main() {
       // Variant/dialect/mispronunciation fallback readings.
       parsed.scoreOptions = {
         fixedScoreQ8: -3500,
+        lowWeightLongCapQ8: -4200,
+        lowWeightThreshold: 100,
+        lowWeightMinLen: 3,
         allowBeatBaseTop: false,
         allowBoostExisting: false,
       };
@@ -335,6 +347,14 @@ async function main() {
         minScoreQ8: -3850,
         maxScoreQ8: -2950,
         defaultScoreQ8: -3550,
+        // Old weight floor 1000 also fed association generation; keep
+        // assoc strength without re-inflating candidate scores.
+        assocWeightFloor: 1000,
+        // Near-zero-weight long proper nouns (71k diming villages at
+        // weight<=10) belong in deep tail, not fuzzy runner-up slots.
+        lowWeightLongCapQ8: -5000,
+        lowWeightThreshold: 10,
+        lowWeightMinLen: 3,
         allowBeatBaseTop: false,
         allowBoostExisting: false,
       };
@@ -358,7 +378,7 @@ async function main() {
       parsed.scoreOptions = {
         weightScale: NORM_Z / 9.6e8,
         minScoreQ8: -3650,
-        maxScoreQ8: -2300,
+        maxScoreQ8: -2100,
         defaultScoreQ8: -3300,
         allowBeatBaseTop: false,
         // Most mined phrases already exist in the base pack at low scores;
@@ -381,6 +401,14 @@ async function main() {
         minScoreQ8: -3850,
         maxScoreQ8: -2450,
         defaultScoreQ8: -3500,
+        // 117k entries at weight<=10 (3+ chars) are encyclopedia/village
+        // fragments; normalized score already floors at -3850, which
+        // fuzzy matching still surfaces (e.g. 内碧村 w=1 as #2 for
+        // mei bi yao). Cap them to deep tail; stronger-source duplicates
+        // keep their higher score via dedup.
+        lowWeightLongCapQ8: -5000,
+        lowWeightThreshold: 10,
+        lowWeightMinLen: 3,
         allowBeatBaseTop: false,
         allowBoostExisting: false,
       };
