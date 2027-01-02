@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Extract GSEG-confirmed 4-character collocations from Wanxiang jichu.dict.yaml.
+"""Extract GSEG-confirmed 4-character collocations from pinyin-bearing Rime dicts.
 
 Why this exists:
-  Wanxiang jichu.dict.yaml is filtered at weight >= 1000 for general words, which
-  drops ~95% of natural 4-character Chinese collocations (whose raw counts sit in
-  the 400..999 range, e.g. 一件美事=554, 是啥意思=958, 吃下午茶=860, 聊了一下=819).
-  When a 4-char collocation A+B is missing from the Trie and B has a much higher-
-  frequency homophone B' (e.g. 美事 -3294 vs 美食 -2299), GSEG's conservative
-  transition bonus (max ~418) cannot overcome the ~1000-point unigram deficit.
+  1. Wanxiang jichu.dict.yaml is filtered at weight >= 1000 for general words,
+     which drops ~95% of natural 4-character collocations in the 400..999 range
+     (e.g. 一件美事=554, 是啥意思=958, 吃下午茶=860, 聊了一下=819).
+  2. Flat-weight dicts like rime-ice ext.dict.yaml / others.dict.yaml are floored
+     at -3550/-3500 so long-tail entries don't distort rankings, which makes valid
+     4-char collocations inside them lose to 2+2 splits.
 
-  Promoting Wanxiang 4-char phrases that are BOTH corpus-frequent (400..999) AND
-  strongly confirmed by the base pack's own GSEG grammar (GSEG(w[:2]->w[2:]) >= 180)
-  into the 4-char Trie fixes tens of thousands of collocations systemically without
-  perturbing 2-char rankings or introducing unverified noise.
+  Promoting 4-char phrases strongly confirmed by the base pack's own GSEG grammar
+  (GSEG(w[:2]->w[2:]) >= threshold) into the 4-char Trie fixes collocations
+  systemically across all pinyin-bearing sources without perturbing 2-char
+  rankings or importing pinyin-less association dumps.
 """
 
 from __future__ import annotations
@@ -26,6 +26,10 @@ from pathlib import Path
 # fragment rather than a standalone 4-char collocation.
 DISALLOWED_BOUNDARY_TAIL = frozenset({"的", "地", "得", "和", "与", "或", "及", "而", "但", "却", "把", "被"})
 DISALLOWED_BOUNDARY_HEAD = frozenset({"的", "地", "得", "了", "着", "过", "吗", "呢", "吧", "啊"})
+
+# Flat-weight sources (no frequency info) get a conservative weight below
+# mid/high-frequency Wanxiang collocations.
+FLAT_WEIGHT = 450
 
 
 def open_gseg_reader(pack_path: Path):
@@ -47,34 +51,6 @@ def open_gseg_reader(pack_path: Path):
 
 def is_cjk_bmp(s: str) -> bool:
     return bool(s) and all(0x4E00 <= ord(ch) <= 0x9FFF for ch in s)
-
-
-def load_readings(paths):
-    """word (2-char) -> most frequent reading, taken from dicts that carry pinyin."""
-    from collections import Counter, defaultdict
-
-    acc = defaultdict(Counter)
-    for path in paths:
-        body = False
-        with Path(path).open("r", encoding="utf-8", errors="ignore") as f:
-            for raw in f:
-                line = raw.rstrip("\r\n")
-                if not body:
-                    if line.strip() == "...":
-                        body = True
-                    continue
-                parts = line.split("\t")
-                if len(parts) < 2 or len(parts[0]) != 2 or line.startswith("#"):
-                    continue
-                syls = parts[1].split()
-                if len(syls) != 2:
-                    continue
-                w = int(parts[2]) if len(parts) > 2 and parts[2].strip().isdigit() else 1
-                acc[parts[0]][" ".join(syls)] += max(w, 1)
-    return {w: c.most_common(1)[0][0] for w, c in acc.items()}
-
-
-READINGS: dict = {}
 
 
 def scan_source(spec, rd, min_gseg_default, stats, cands):
@@ -102,9 +78,9 @@ def scan_source(spec, rd, min_gseg_default, stats, cands):
             surface = parts[0].strip()
             if len(surface) != 4 or not is_cjk_bmp(surface):
                 continue
-            no_pinyin = parts[1].strip().isdigit()
-            if no_pinyin:
-                parts = [parts[0], ""] + parts[1:]
+            syls = parts[1].strip().split()
+            if len(syls) != 4:
+                continue
             if wmin is None:
                 weight = FLAT_WEIGHT
             else:
@@ -117,17 +93,6 @@ def scan_source(spec, rd, min_gseg_default, stats, cands):
             if surface[0] in DISALLOWED_BOUNDARY_HEAD or surface[-1] in DISALLOWED_BOUNDARY_TAIL:
                 st["boundary"] += 1
                 continue
-            if no_pinyin:
-                # pinyin-less source: derive from the two 2-char halves' dominant readings
-                ra, rb = READINGS.get(surface[:2]), READINGS.get(surface[2:])
-                if not ra or not rb:
-                    st["noreading"] = st.get("noreading", 0) + 1
-                    continue
-                syls = (ra + " " + rb).split()
-            else:
-                syls = parts[1].strip().split()
-            if len(syls) != 4:
-                continue
             if rd.score_transition("", surface[:2], surface[2:]) < min_gseg:
                 continue
             st["kept"] += 1
@@ -136,22 +101,14 @@ def scan_source(spec, rd, min_gseg_default, stats, cands):
                 cands[key] = (weight, tag)
 
 
-# Flat-weight sources (no frequency info) get a mid-range weight.
-FLAT_WEIGHT = 450
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Extract GSEG-confirmed 4-char collocations from Rime dicts."
+        description="Extract GSEG-confirmed 4-char collocations from pinyin-bearing Rime dicts."
     )
     parser.add_argument("--base-pack", type=Path, required=True)
     parser.add_argument(
         "--source", action="append", default=[],
         help="path[:minWeight:maxWeight[:minGseg]]; omit weights for flat-weight dicts",
-    )
-    parser.add_argument(
-        "--readings", action="append", default=[],
-        help="dict with pinyin used to derive readings for pinyin-less sources",
     )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--min-gseg", type=int, default=180)
@@ -160,7 +117,6 @@ def main() -> int:
         parser.error("at least one --source is required")
 
     rd = open_gseg_reader(args.base_pack)
-    READINGS.update(load_readings(args.readings))
     stats: dict = {}
     cands: dict = {}
     for spec in args.source:
@@ -173,7 +129,7 @@ def main() -> int:
             out.write(f"{surface}\t{syl}\t{weight}\n")
 
     for tag, st in stats.items():
-        print(f"  {tag}: scanned={st['scanned']:,} boundary_filtered={st['boundary']:,} gseg_kept={st['kept']:,} noreading={st.get('noreading',0):,}")
+        print(f"  {tag}: scanned={st['scanned']:,} boundary_filtered={st['boundary']:,} gseg_kept={st['kept']:,}")
     print(f"GSEG 4-char collocations extracted: {len(cands):,} unique (default gseg>={args.min_gseg})")
     return 0
 

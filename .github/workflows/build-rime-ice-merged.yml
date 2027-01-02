@@ -126,7 +126,7 @@ jobs:
           print()
           print(f"- 官方白霜底座 SHA-256：`{m['base_sha']}`")
           print(f"- 雾凇基线：`{m['ice_sha']}`（{m['ice_date']}），归一化合并 base + 长尾 ext/others；8105 生僻单字降权；tencent 仅作联想增强")
-          print(f"- 万象基线：`{m['wanxiang_sha']}`（{m['wanxiang_date']}），保留原权重合并地名/名人/艺人/多音 + 归一化基础表≥1000 + GSEG 语法背书四字搭配（万象+雾凇 ext/tencent/others 全源挖掘，共 {m.get('gseg4_count', 0):,} 条）；zi 参与单字校准；全量基础表仅作联想增强")
+          print(f"- 万象基线：`{m['wanxiang_sha']}`（{m['wanxiang_date']}），保留原权重合并地名/名人/艺人/多音 + 归一化基础表≥1000 + GSEG 语法背书四字搭配（万象+雾凇 ext/others 全源挖掘，共 {m.get('gseg4_count', 0):,} 条）；zi 参与单字校准；全量基础表仅作联想增强")
           print(f"- 搜狗网络流行新词：{'已合并（补缺不抢常用词首位）' if m['sogou_included'] else '本次未合并（上游下载校验失败已自动降级跳过）'}")
           print(
               f"- 合包净新增 {s['addedNewWords']:,} 条（防劫持护栏约束 {s.get('newWordsGuarded', 0):,} 条，单字三源校准 {s.get('singleCharSyllablesReordered', 0)} 个音节，"

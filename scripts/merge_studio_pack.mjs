@@ -349,8 +349,8 @@ async function main() {
         allowBoostExisting: false,
       };
     } else if (lower === "gseg4-collocations.dict.yaml") {
-      // GSEG-confirmed 4-char collocations from ALL sources (wanxiang jichu 400..999,
-      // rime-ice ext/tencent/others; flat-weight sources use weight 450).
+      // GSEG-confirmed 4-char collocations from pinyin-bearing sources (wanxiang
+      // jichu 400..999, rime-ice ext/others; flat-weight sources use weight 450).
       // Normalized onto NORM_Z (~-3060..-3270): easily beats 2+2 Viterbi splits
       // while staying safely below established base 4-char idioms.
       parsed.scoreOptions = {
