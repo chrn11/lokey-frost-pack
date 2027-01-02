@@ -153,13 +153,25 @@ awk -F'\t' 'body && $0 !~ /^#/ && NF>=3 && ($3+0)>=1000 {print} /^\.\.\.$/ {body
   "${WORK_DIR}/rime-wanxiang/dicts/jichu.dict.yaml" > "${WORK_DIR}/wanxiang-jichu-hi.dict.yaml"
 echo "    Filtered Wanxiang jichu >= 1000: $(wc -l < "${WORK_DIR}/wanxiang-jichu-hi.dict.yaml") lines"
 
-# Extract GSEG-confirmed 4-char collocations (weight 400..999, GSEG(w[:2]->w[2:]) >= 180)
+# Extract GSEG-confirmed 4-char collocations from ALL sources so every lexicon gets
+# the same treatment (fewer segments => no single-homophone hijack of whole phrases).
+#   wanxiang jichu: weight 400..999 (the part dropped by the >=1000 filter), gseg>=180
+#   rime-ice ext:   flat weight, gseg>=220
+#   rime-ice tencent (no pinyin; readings derived from 2-char halves): gseg>=250
+#   rime-ice others: flat weight, gseg>=180
+WX="${WORK_DIR}/rime-wanxiang/dicts"
+ICE="${WORK_DIR}/rime-ice/cn_dicts"
 python3 "${REPO_ROOT}/scripts/extract_gseg_collocations.py" \
   --base-pack "${WORK_DIR}/base.lokeypack" \
-  --dict "${WORK_DIR}/rime-wanxiang/dicts/jichu.dict.yaml" \
-  --out "${WORK_DIR}/wanxiang-jichu-gseg4.dict.yaml" \
-  --min-weight 400 --max-weight 999 --min-gseg 180
-GSEG4_COUNT="$(awk 'body && NF {c++} /^\.\.\.$/ {body=1} END {print c+0}' "${WORK_DIR}/wanxiang-jichu-gseg4.dict.yaml")"
+  --readings "${WX}/jichu.dict.yaml" \
+  --readings "${ICE}/base.dict.yaml" \
+  --readings "${ICE}/ext.dict.yaml" \
+  --source "${WX}/jichu.dict.yaml:400:999:180" \
+  --source "${ICE}/ext.dict.yaml:::220" \
+  --source "${ICE}/tencent.dict.yaml:::250" \
+  --source "${ICE}/others.dict.yaml:::180" \
+  --out "${WORK_DIR}/gseg4-collocations.dict.yaml"
+GSEG4_COUNT="$(awk 'body && NF {c++} /^\.\.\.$/ {body=1} END {print c+0}' "${WORK_DIR}/gseg4-collocations.dict.yaml")"
 
 # Recompute fingerprint with actual checked-out SHAs in case upstream advanced mid-run
 FINGERPRINT="$(
@@ -179,7 +191,7 @@ INPUTS=(
   "${WORK_DIR}/rime-wanxiang/dicts/yiren.dict.yaml"
   "${WORK_DIR}/rime-wanxiang/dicts/duoyin.dict.yaml"
   "${WORK_DIR}/wanxiang-jichu-hi.dict.yaml"
-  "${WORK_DIR}/wanxiang-jichu-gseg4.dict.yaml"
+  "${WORK_DIR}/gseg4-collocations.dict.yaml"
   "${REPO_ROOT}/data/custom-words.dict.yaml"
 )
 if [[ "${SOGOU_INCLUDED}" == "true" ]]; then
