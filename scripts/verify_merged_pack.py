@@ -237,6 +237,27 @@ def main() -> int:
             idx += 1
         return out
 
+    def lookup_jianpin(acronym: str) -> list[tuple[str, int]]:
+        target = struct.unpack(">Q", acronym.encode("ascii")[:8].ljust(8, b"\x00"))[0]
+        lo, hi = 0, jp_count
+        while lo < hi:
+            mid = (lo + hi) >> 1
+            k = struct.unpack_from(">Q", mv, jp_off + mid * 16)[0]
+            if k < target:
+                lo = mid + 1
+            else:
+                hi = mid
+        out: list[tuple[str, int]] = []
+        idx = lo
+        while idx < jp_count:
+            k = struct.unpack_from(">Q", mv, jp_off + idx * 16)[0]
+            if k != target:
+                break
+            w_off, w_len, sc = struct.unpack_from("<IHh", mv, jp_off + idx * 16 + 8)
+            out.append((read_str(w_off, w_len), sc))
+            idx += 1
+        return out
+
     score_overrides = load_score_overrides(args.data_dir / "score-overrides.tsv")
     english_boost = load_english_boost(args.data_dir / "english-boost.tsv")
     custom_words = load_custom_words(args.data_dir / "custom-words.dict.yaml")
@@ -503,6 +524,49 @@ def main() -> int:
     check(
         bool(mei_bi_yao) and mei_bi_yao[0][0] == "没必要",
         f"Expected 没必要 top under mei bi yao, got {mei_bi_yao[:4]}",
+    )
+
+    # 4-letter jianpin anti-hijack: GSEG4 Trie score floors (-2150..-2350) must
+    # stay decoupled from the jianpin table so everyday 4-letter acronyms keep
+    # their base Top-1 candidates.
+    for jp_code, expected_top in [
+        ("bhys", "不好意思"),
+        ("bksy", "不可思议"),
+        ("yxyy", "一心一意"),
+        ("smys", "什么意思"),
+        ("jszy", "就是这样"),
+        ("zdls", "总的来说"),
+        ("xwdj", "希望大家"),
+        ("ybzd", "也不知道"),
+        ("hjhs", "换句话说"),
+        ("wqmy", "完全没有"),
+        ("hwyw", "毫无疑问"),
+        ("dysj", "第一时间"),
+    ]:
+        jp_hits = lookup_jianpin(jp_code)
+        check(
+            bool(jp_hits) and jp_hits[0][0] == expected_top,
+            f"4-letter jianpin '{jp_code}' Top-1 hijacked: expected '{expected_top}', got {jp_hits[:4]}",
+        )
+
+    # 4-char exact-syllable guardrail (baseTopGuardLongThreshold=-3600):
+    # GSEG4 new entries must not overtake established base 4-char Top-1 words.
+    for syls, expected_top in [
+        (("pei", "dai", "kou", "zhao"), "佩戴口罩"),
+        (("mai", "dian", "ying", "piao"), "买电影票"),
+        (("yi", "kuai", "ji", "rou"), "一块肌肉"),
+    ]:
+        hits = lookup_trie(syls)
+        check(
+            bool(hits) and hits[0][0] == expected_top,
+            f"4-char Top-1 hijacked under {syls}: expected '{expected_top}', got {hits[:4]}",
+        )
+
+    # Custom word 非国区 ranks #2 behind 飞过去 under fei guo qu
+    fei_guo_qu = [w for w, _ in lookup_trie(("fei", "guo", "qu"))[:3]]
+    check(
+        len(fei_guo_qu) >= 2 and fei_guo_qu[0] == "飞过去" and fei_guo_qu[1] == "非国区",
+        f"Unexpected ('fei', 'guo', 'qu') ordering: {lookup_trie(('fei', 'guo', 'qu'))[:4]}",
     )
 
     # 7. English boosts

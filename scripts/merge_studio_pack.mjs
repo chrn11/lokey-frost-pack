@@ -380,6 +380,9 @@ async function main() {
         minScoreQ8: -3650,
         maxScoreQ8: -2100,
         defaultScoreQ8: -3300,
+        // Decouple jianpin score from the tiered Trie floor so 98k GSEG4
+        // phrases do not hijack everyday 4-letter acronyms (bhys/bksy/yxyy).
+        jianpinScoreCapQ8: -3200,
         allowBeatBaseTop: false,
         // Most mined phrases already exist in the base pack at low scores;
         // without this the tiered floor only reaches newly added entries.
@@ -446,6 +449,7 @@ async function main() {
     protectBaseExisting: true,
     guardBaseTopWords: true,
     baseTopGuardThreshold: -3200,
+    baseTopGuardLongThreshold: -3600,
     baseTopGuardMargin: 150,
     assocEdges,
     assocOnlySources,

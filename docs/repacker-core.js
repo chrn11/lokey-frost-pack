@@ -1591,6 +1591,16 @@
         srcOpts && Number.isFinite(srcOpts.lowWeightThreshold) ? srcOpts.lowWeightThreshold : 0;
       const lowWeightMinLen =
         srcOpts && Number.isFinite(srcOpts.lowWeightMinLen) ? srcOpts.lowWeightMinLen : 3;
+      // Optional jianpin score cap decoupled from the full-pinyin Trie score.
+      // GSEG-confirmed 4-char collocations need high Trie scores (-2150..-2350)
+      // to win whole-sentence Viterbi decoding against 2+2 splits, but writing
+      // those inflated scores into the jianpin table hijacks everyday 4-letter
+      // acronyms (bhys/bksy/yxyy/jszy). Tracking jpScoreQ8 separately lets the
+      // Trie and jianpin tables stay independently calibrated.
+      const jianpinScoreCapQ8 =
+        srcOpts && Number.isFinite(srcOpts.jianpinScoreCapQ8)
+          ? Math.round(srcOpts.jianpinScoreCapQ8)
+          : null;
 
       for (let i = 0; i < src.entries.length; i++) {
         const item = src.entries[i];
@@ -1636,6 +1646,8 @@
         }
         const rareCap = rareSingleCharScoreCap(item.surface);
         if (rareCap !== null && scoreQ8 > rareCap) scoreQ8 = rareCap;
+        const itemJpScoreQ8 =
+          jianpinScoreCapQ8 !== null ? Math.min(scoreQ8, jianpinScoreCapQ8) : scoreQ8;
         const assocWeight = Math.max(
           item.hasExplicitWeight && item.weight > 0 ? item.weight : 320,
           assocWeightFloor
@@ -1648,12 +1660,14 @@
             sylIds,
             acronym,
             scoreQ8,
+            jpScoreQ8: itemJpScoreQ8,
             weight: assocWeight,
             allowBeatBaseTop,
             allowBoostExisting,
           });
         } else {
           if (scoreQ8 > prev.scoreQ8) prev.scoreQ8 = scoreQ8;
+          if (itemJpScoreQ8 > prev.jpScoreQ8) prev.jpScoreQ8 = itemJpScoreQ8;
           if (assocWeight > prev.weight) prev.weight = assocWeight;
           if (allowBeatBaseTop) prev.allowBeatBaseTop = true;
           if (allowBoostExisting) prev.allowBoostExisting = true;
@@ -1665,6 +1679,10 @@
     const guardBaseTopWords = !!(options && options.guardBaseTopWords);
     const baseTopGuardThreshold =
       options && Number.isFinite(options.baseTopGuardThreshold) ? options.baseTopGuardThreshold : -3200;
+    const baseTopGuardLongThreshold =
+      options && Number.isFinite(options.baseTopGuardLongThreshold)
+        ? options.baseTopGuardLongThreshold
+        : baseTopGuardThreshold;
     const baseTopGuardMargin =
       options && Number.isFinite(options.baseTopGuardMargin) ? options.baseTopGuardMargin : 150;
 
@@ -1672,7 +1690,7 @@
     let updatedExistingWords = 0;
     let unchangedExistingWords = 0;
     let newWordsGuarded = 0;
-    const newJianpinByKey = new Map(); // BigInt(codeBE) -> Array<{ sOff, sLen, score, bytes }>
+    const newJianpinByKey = new Map(); // BigInt(codeBE) -> Array<{ sOff, sLen, score, jpCap, bytes, wordItem }>
 
     for (const entry of dedupCn.values()) {
       let nodeId = 0;
@@ -1724,7 +1742,9 @@
               }
             }
           }
-          if (baseTopScore !== null && baseTopScore >= baseTopGuardThreshold) {
+          const guardThreshold =
+            entry.sylIds.length >= 4 ? baseTopGuardLongThreshold : baseTopGuardThreshold;
+          if (baseTopScore !== null && baseTopScore >= guardThreshold) {
             const guarded = Math.max(-15000, baseTopScore - baseTopGuardMargin);
             if (finalScore > guarded) {
               finalScore = guarded;
@@ -1760,6 +1780,7 @@
           sOff: finalSOff,
           sLen: finalSLen,
           score: finalScore,
+          jpCap: entry.jpScoreQ8,
           bytes: refBytes || surfBytes,
           wordItem,
         });
@@ -2384,12 +2405,16 @@
           });
         }
         for (let j = 0; j < addedItems.length; j++) {
+          const item = addedItems[j];
+          // Read the word item's final score so base-order adjustment
+          // applies to the jianpin index too, then apply any decoupled
+          // source jianpin score cap (e.g. GSEG4 collocations).
+          const rawScore = item.wordItem ? item.wordItem.score : item.score;
+          const jpScore = Number.isFinite(item.jpCap) ? Math.min(rawScore, item.jpCap) : rawScore;
           combined.push({
-            sOff: addedItems[j].sOff,
-            sLen: addedItems[j].sLen,
-            // Read the word item's final score so base-order adjustment
-            // applies to the jianpin index too, not just the trie.
-            score: addedItems[j].wordItem ? addedItems[j].wordItem.score : addedItems[j].score,
+            sOff: item.sOff,
+            sLen: item.sLen,
+            score: jpScore,
           });
         }
         if (jianpinOverrideScores.size > 0) {
