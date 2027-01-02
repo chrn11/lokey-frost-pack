@@ -77,6 +77,15 @@ else
   rm -f "${SOGOU_FILE}"
 fi
 
+# Never publish a degraded pack without Sogou hot words: a transient
+# download failure would otherwise change the fingerprint (sogou=none)
+# and overwrite the good release. Fail the build instead so the previous
+# release stays live; ALLOW_NO_SOGOU=1 overrides for local experiments.
+if [[ "${SOGOU_INCLUDED}" != "true" && "${ALLOW_NO_SOGOU:-}" != "1" ]]; then
+  echo "ERROR: Sogou hot-words download failed/invalid; refusing to build a degraded pack (set ALLOW_NO_SOGOU=1 to override locally)." >&2
+  exit 1
+fi
+
 # Hash local build inputs (repacker, merger, script, and data files)
 LOCAL_SHA="$(
   cd "${REPO_ROOT}" && sha256sum \
