@@ -456,29 +456,11 @@ async function main() {
     singleCharFusion,
     scoreOverrides: loadScoreOverrides(),
     englishBoost: loadEnglishBoost(),
-    // Systemic conjunction compounds: category nouns coordinate freely
-    // with 和 (生僻词和字) but no corpus lists them whole, so sentence
-    // decoding loses to 盒子/合资-type assemblies on the tail syllables.
-    // Generate *词和字 / *字和词 entries (-2250, same tier as GSEG mid
-    // collocations) plus 和字/和词 association edges at custom-assoc
-    // strength (3000) so the continuation surfaces first after the noun.
-    conjunctionCompounds: {
-      pairs: [{ a: "词", aSyl: "ci", b: "字", bSyl: "zi" }],
-      compoundScoreQ8: -2250,
-      assocScore: 3000,
-      minWeight: 100,
-      minScoreQ8: -3000,
-      baseMinScoreQ8: -3300,
-    },
   });
   console.log(`Demoted rare single chars: ${built.stats.demotedRareSingleChars}`);
   console.log(`Base-order preserved adjustments: ${built.stats.orderPreservedAdjusted}`);
   console.log(`New words guarded below base Top-1: ${built.stats.newWordsGuarded}`);
   console.log(`Single-char syllables reordered (3-source fusion): ${built.stats.singleCharSyllablesReordered}`);
-  console.log(
-    `Conjunction compounds generated: ${built.stats.conjunctionCompounds} ` +
-      `(assoc pattern edges: ${built.stats.conjunctionAssocEdges})`
-  );
   console.log(
     `Score overrides applied: ${built.stats.scoreOverridesApplied}` +
       (built.stats.scoreOverridesMissed.length
