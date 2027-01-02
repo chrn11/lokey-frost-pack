@@ -153,6 +153,45 @@ function loadCustomAssocEdges() {
   return edges;
 }
 
+// Owner calibration overrides (data/score-overrides.tsv): forced scores
+// for high-frequency function words whose base order fights modern usage.
+function loadScoreOverrides() {
+  const overrides = [];
+  const file = path.join(repoRoot, "data", "score-overrides.tsv");
+  if (!fs.existsSync(file)) return overrides;
+  for (const raw of fs.readFileSync(file, "utf-8").split(/\r?\n/)) {
+    if (!raw || raw.startsWith("#")) continue;
+    const [surface, sylText, scoreText] = raw.split("\t");
+    const score = Math.round(Number(scoreText));
+    const syllables = (sylText || "").trim().split(/\s+/).filter(Boolean);
+    if (!surface || syllables.length === 0 || !Number.isFinite(score)) {
+      console.error(`WARNING: bad score-overrides line: ${raw}`);
+      continue;
+    }
+    overrides.push({ surface: surface.trim(), syllables, score });
+  }
+  return overrides;
+}
+
+// English boost list (data/english-boost.tsv): small owner list forced
+// above Chinese assembled candidates in mixed input.
+function loadEnglishBoost() {
+  const boost = [];
+  const file = path.join(repoRoot, "data", "english-boost.tsv");
+  if (!fs.existsSync(file)) return boost;
+  for (const raw of fs.readFileSync(file, "utf-8").split(/\r?\n/)) {
+    if (!raw || raw.startsWith("#")) continue;
+    const [key, surface, scoreText] = raw.split("\t");
+    const score = Math.round(Number(scoreText));
+    if (!key || !surface || !Number.isFinite(score)) {
+      console.error(`WARNING: bad english-boost line: ${raw}`);
+      continue;
+    }
+    boost.push({ key: key.trim(), surface: surface.trim(), score });
+  }
+  return boost;
+}
+
 async function main() {
   const t0 = Date.now();
   const raw = fs.readFileSync(basePath);
@@ -243,9 +282,23 @@ async function main() {
     // Keep the base pack's homophone ordering: preset-cap boosting must
     // not flatten a whole group to one tied score (wu bi -> 舞弊 first).
     preserveBaseWordOrder: true,
+    scoreOverrides: loadScoreOverrides(),
+    englishBoost: loadEnglishBoost(),
   });
   console.log(`Demoted rare single chars: ${built.stats.demotedRareSingleChars}`);
   console.log(`Base-order preserved adjustments: ${built.stats.orderPreservedAdjusted}`);
+  console.log(
+    `Score overrides applied: ${built.stats.scoreOverridesApplied}` +
+      (built.stats.scoreOverridesMissed.length
+        ? ` WARNING missed: ${built.stats.scoreOverridesMissed.join(", ")}`
+        : "")
+  );
+  console.log(
+    `English boost applied: ${built.stats.englishBoostApplied}` +
+      (built.stats.englishBoostMissed.length
+        ? ` WARNING missed: ${built.stats.englishBoostMissed.join(", ")}`
+        : "")
+  );
   console.log(`Repack done in ${Date.now() - tMerge}ms`);
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
