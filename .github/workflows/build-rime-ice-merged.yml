@@ -60,15 +60,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js (Pack Studio repacker core)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Set up Python 3 (verification)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -122,15 +122,17 @@ jobs:
           m = json.load(open("/tmp/build_meta.json", encoding="utf-8"))
           s = m["stats"]
           sogou_part = " + 搜狗流行新词" if m["sogou_included"] else "（本次跳过搜狗热词：上游下载不可用）"
-          print(f"白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词{sogou_part}，按语料尺度归一化合包 + 三源现代单字校准 + GSEG 语法背书四字搭配 + 首候选防劫持，每周构建。")
+          print(f"白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词{sogou_part}，按语料尺度归一化合包 + 三源单/双字校准 + GSEG 语法背书四字搭配 + 全拼/简拼防劫持护栏 + 深长尾瘦身，每周构建。")
           print()
           print(f"- 官方白霜底座 SHA-256：`{m['base_sha']}`")
-          print(f"- 雾凇基线：`{m['ice_sha']}`（{m['ice_date']}），归一化合并 base + 长尾 ext/others；8105 生僻单字降权；tencent 仅作联想增强")
-          print(f"- 万象基线：`{m['wanxiang_sha']}`（{m['wanxiang_date']}），保留原权重合并地名/名人/艺人/多音 + 归一化基础表≥1000 + GSEG 语法背书四字搭配（万象+雾凇 ext/others 全源挖掘，共 {m.get('gseg4_count', 0):,} 条）；zi 参与单字校准；全量基础表仅作联想增强")
+          print(f"- 雾凇基线：`{m['ice_sha']}`（{m['ice_date']}），归一化合并 base + 3–4 字 ext/others（裁剪低权深长尾与 5+ 字平权整句）；8105 生僻单字降权；tencent 仅作联想增强")
+          print(f"- 万象基线：`{m['wanxiang_sha']}`（{m['wanxiang_date']}），保留原权重合并地名/名人/艺人/多音（裁剪权≤10深长尾）+ 归一化基础表≥1000 + GSEG 语法背书四字搭配（万象+雾凇 ext/others 全源挖掘，共 {m.get('gseg4_count', 0):,} 条）；zi 参与单字校准；全量基础表仅作联想增强")
           print(f"- 搜狗网络流行新词：{'已合并（补缺不抢常用词首位）' if m['sogou_included'] else '本次未合并（本地覆盖跳过）'}")
           print(
-              f"- 合包净新增 {s['addedNewWords']:,} 条（防劫持护栏约束 {s.get('newWordsGuarded', 0):,} 条，单字三源校准 {s.get('singleCharSyllablesReordered', 0)} 个音节，"
-              f"双字多源校准 {s.get('twoCharSyllablesReordered', 0)} 个音节，生僻单字降权 {s['demotedRareSingleChars']:,} 条，虚词/常用词校准 {s['scoreOverridesApplied']} 条，英文提权 {s['englishBoostApplied']} 条）"
+              f"- 合包净新增 {s['addedNewWords']:,} 条（深长尾裁剪 {s.get('lowWeightLongDropped', 0):,} 条，全拼防劫持 {s.get('newWordsGuarded', 0):,} 条，"
+              f"跨音节简拼防劫持 {s.get('newJianpinGuarded', 0):,} 条，单字三源校准 {s.get('singleCharSyllablesReordered', 0)} 个音节，"
+              f"双字多源校准 {s.get('twoCharSyllablesReordered', 0)} 个音节，生僻单字降权 {s['demotedRareSingleChars']:,} 条，"
+              f"底座降权词系统性恢复 {s.get('demotedWordsRecovered', 0)} 条，边界微调 {s['scoreOverridesApplied']} 条，英文提权与大小写同步 {s['englishBoostApplied']} 条）"
           )
           print(f"- 中文词条：{s['finalWords']:,} · 简拼索引：{s['finalJianpin']:,} · 英文/混输：{s['finalEnglish']:,} · 联想：{s['assocCount']:,}")
           print(f"- 文件大小：{s['byteLength']:,} bytes（{s['byteLength']/1048576:.2f} MB）")

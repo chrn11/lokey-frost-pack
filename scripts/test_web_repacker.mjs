@@ -243,8 +243,73 @@ function lookupEnglishInPack(u8, lowerKey) {
   return null;
 }
 
+function lookupJianpinBucketInPack(u8, acronym) {
+  const info = Repacker.inspectBasePack(u8);
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const dec = new TextDecoder("utf-8");
+
+  let codeBE = 0n;
+  for (let i = 0; i < 8; i++) {
+    const b = i < acronym.length ? acronym.charCodeAt(i) & 0xff : 0;
+    codeBE = (codeBE << 8n) | BigInt(b);
+  }
+  let lo = 0, hi = info.jpCount;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const k = view.getBigUint64(info.jpOff + mid * 16, false);
+    if (k < codeBE) lo = mid + 1;
+    else hi = mid;
+  }
+  const out = [];
+  for (let idx = lo; idx < info.jpCount; idx++) {
+    const rOff = info.jpOff + idx * 16;
+    if (view.getBigUint64(rOff, false) !== codeBE) break;
+    const sOff = view.getUint32(rOff + 8, true);
+    const sLen = view.getUint16(rOff + 12, true);
+    const score = view.getInt16(rOff + 14, true);
+    out.push({ surface: dec.decode(u8.subarray(info.poolOff + sOff, info.poolOff + sOff + sLen)), score });
+  }
+  return out;
+}
+
+function lookupAssocInPack(u8, prefix) {
+  const info = Repacker.inspectBasePack(u8);
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const dec = new TextDecoder("utf-8");
+  const targetBytes = new TextEncoder().encode(prefix);
+  const cmpBytes = (aOff, aLen) => {
+    const minL = Math.min(aLen, targetBytes.length);
+    for (let i = 0; i < minL; i++) {
+      const diff = u8[info.poolOff + aOff + i] - targetBytes[i];
+      if (diff !== 0) return diff;
+    }
+    return aLen - targetBytes.length;
+  };
+  let lo = 0, hi = info.assocCount;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const aOff = info.assocOff + mid * 16;
+    const kOff = view.getUint32(aOff, true);
+    const kLen = view.getUint16(aOff + 8, true);
+    if (cmpBytes(kOff, kLen) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  const out = [];
+  for (let idx = lo; idx < info.assocCount; idx++) {
+    const aOff = info.assocOff + idx * 16;
+    const kOff = view.getUint32(aOff, true);
+    const vOff = view.getUint32(aOff + 4, true);
+    const kLen = view.getUint16(aOff + 8, true);
+    const vLen = view.getUint16(aOff + 10, true);
+    const score = view.getInt16(aOff + 12, true);
+    if (cmpBytes(kOff, kLen) !== 0) break;
+    out.push({ continuation: dec.decode(u8.subarray(info.poolOff + vOff, info.poolOff + vOff + vLen)), score });
+  }
+  return out;
+}
+
 async function main() {
-  console.log("==> [1/4] Testing SHA-256 parity (WebCrypto vs pure-JS fallback)...");
+  console.log("==> [1/5] Testing SHA-256 parity (WebCrypto vs pure-JS fallback)...");
   for (const sz of [0, 1, 55, 56, 64, 65, 128, 100_003]) {
     const sample = crypto.randomBytes(sz);
     const u8 = new Uint8Array(sample.buffer, sample.byteOffset, sample.byteLength);
@@ -262,7 +327,7 @@ async function main() {
     }
   }
 
-  console.log("==> [2/4] Testing zero-entry round-trip bit-for-bit identity on both 80MB & 41MB layouts...");
+  console.log("==> [2/5] Testing zero-entry round-trip bit-for-bit identity on both 80MB & 41MB layouts...");
   const rawBuf = fs.readFileSync(packArg);
   const base80 = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength);
   const origSha80 = nodeSha256(base80);
@@ -284,7 +349,7 @@ async function main() {
   assert.equal(rt41.sha256, origSha41, "Round-trip 41MB SHA-256 must be bit-for-bit identical");
   console.log(`    41MB pack zero-entry round-trip OK (size=${base41.byteLength.toLocaleString()}B, SHA-256=${rt41.sha256.slice(0, 16)}...)`);
 
-  console.log("==> [3/4] Testing multi-format dictionary parsers (.scel v44/v45, .dict.yaml, .userdb.txt, GB18030 .txt)...");
+  console.log("==> [3/5] Testing multi-format dictionary parsers (.scel v44/v45, .dict.yaml, .userdb.txt, GB18030 .txt)...");
   const romanizer = Repacker.createBasePackRomanizer(base80, info80);
 
   const scel44 = buildSyntheticScel({
@@ -383,7 +448,7 @@ async function main() {
   assert.deepEqual(bySurf["单细胞测序"], ["dan", "xi", "bao", "ce", "xu"], "Compound polyphone 单细胞测序 failed");
   assert.deepEqual(bySurf["阿司匹林肠溶片"], ["a", "si", "pi", "lin", "chang", "rong", "pian"]);
 
-  console.log("==> [4/4] Compiling merged .lokeypack & verifying via verify_lokeypack.py...");
+  console.log("==> [4/5] Compiling merged .lokeypack & verifying via verify_lokeypack.py...");
   const tMerge = Date.now();
   const merged = await Repacker.repackLokeypack(
     base80,
@@ -453,6 +518,159 @@ async function main() {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+
+  console.log("==> [5/5] Testing calibration guardrails, deep-tail pruning, fusion, demoted recovery & assoc controls...");
+  const advHotSrc = Repacker.parseTextDictionary(
+    [
+      "---",
+      "name: test-hot",
+      "...",
+      "亚婆离\tya po li\t5000",
+      "热卖价\tre mai jia\t500000",
+      "有色金属\tyou se jin shu\t500000",
+      "内碧村\tnei bi cun\t1",
+      "东成瀬村\tdong cheng lai cun\t5000",
+    ].join("\n"),
+    "test-hot.dict.yaml",
+    info80.sylToId,
+    () => romanizer
+  );
+  advHotSrc.scoreOptions = {
+    maxScoreQ8: -2450,
+    dropMinLen: 3,
+    dropMaxWeight: 10,
+    allowBeatBaseTop: false,
+    allowBoostExisting: false,
+  };
+  const advGsegSrc = Repacker.parseTextDictionary(
+    [
+      "---",
+      "name: test-gseg4",
+      "...",
+      "一件美事\tyi jian mei shi\t60726",
+      "有色金属\tyou se jin shu\t60726",
+      "苹果华为\tping guo hua wei\t60726",
+    ].join("\n"),
+    "test-gseg4.dict.yaml",
+    info80.sylToId,
+    () => romanizer
+  );
+  advGsegSrc.scoreOptions = {
+    weightScale: 2.28e8 / 9.6e8,
+    maxScoreQ8: -2100,
+    jianpinScoreCapQ8: -3200,
+    skipAssoc: true,
+    allowBeatBaseTop: false,
+    allowBoostExisting: true,
+  };
+
+  // Build tiny synthetic fusion maps targeting ta (她>它) and jing pin (精品>竞品)
+  const testCommonChars = "他她它精竞品一件美事苹果华为东成村亚婆离热卖价内碧";
+  const advMerged = await Repacker.repackLokeypack(base80, [advHotSrc, advGsegSrc], {
+    preset: "balanced",
+    protectBaseExisting: true,
+    guardBaseTopWords: true,
+    baseTopGuardThreshold: -3200,
+    baseTopGuardLongThreshold: -3600,
+    baseTopGuardMargin: 150,
+    guardBaseJianpinTop: true,
+    baseJpGuardThreshold: -3000,
+    baseJpGuardMargin: 100,
+    commonChars: testCommonChars,
+    rareSingleCharDemotion: false,
+    preserveBaseWordOrder: true,
+    singleCharFusion: {
+      wxZi: new Map([["他\x00ta", 10000000], ["她\x00ta", 8000000], ["它\x00ta", 1000000]]),
+      wxZiSum: 20000000,
+      ice8105: new Map([["他\x00ta", 10000000], ["她\x00ta", 8000000], ["它\x00ta", 1000000]]),
+      ice8105Sum: 20000000,
+    },
+    twoCharFusion: {
+      ice2: new Map([["精品\x00jing pin", 500000], ["竞品\x00jing pin", 3000]]),
+      iceAny: new Map([["精品", 500000], ["竞品", 3000]]),
+      wx2: new Map([["精品\x00jing pin", 10000], ["竞品\x00jing pin", 1500]]),
+      wxAny: new Map([["精品", 10000], ["竞品", 1500]]),
+    },
+    demotedVisibility: {
+      words: new Set(["自慰", "做爱", "妓女"]),
+      skipWords: ["妓女"],
+      baseScore: -3637,
+      targetCeiling: -2950,
+      targetFloor: -3350,
+      benignThreshold: -3100,
+      benignTopGuard: -3300,
+      benignMargin: 60,
+    },
+    englishBoost: [{ key: "max", surface: "Max", score: -1600 }],
+  });
+
+  // 1) 3-char exact-syllable guardrail
+  const hitYapoliBase = lookupWordInPack(advMerged.bytes, ["ya", "po", "li"], "压迫力");
+  const hitYapoliNew = lookupWordInPack(advMerged.bytes, ["ya", "po", "li"], "亚婆离");
+  assert.ok(hitYapoliBase && hitYapoliNew && hitYapoliBase.rank === 0 && hitYapoliBase.score > hitYapoliNew.score,
+    "3-char base Top-1 压迫力 must stay ahead of new word 亚婆离");
+
+  // 2) Cross-syllable jianpin guardrail & GSEG4 jianpin decoupling
+  const rmjBucket = lookupJianpinBucketInPack(advMerged.bytes, "rmj");
+  assert.ok(rmjBucket.length > 0 && rmjBucket[0].surface === "入门级",
+    `Cross-syllable jianpin guardrail failed for rmj: got ${JSON.stringify(rmjBucket.slice(0, 3))}`);
+  const hitMeishiTrie = lookupWordInPack(advMerged.bytes, ["yi", "jian", "mei", "shi"], "一件美事");
+  const hitMeishiJp = lookupJianpinInPack(advMerged.bytes, "yjms", "一件美事");
+  assert.ok(hitMeishiTrie && hitMeishiTrie.score >= -2300, "GSEG4 Trie score floor failed for 一件美事");
+  if (hitMeishiJp) {
+    assert.ok(hitMeishiJp.score <= -3200, `GSEG4 jianpin cap failed: got ${hitMeishiJp.score}`);
+  }
+  const yjmsBucket = lookupJianpinBucketInPack(advMerged.bytes, "yjms");
+  assert.ok(yjmsBucket.length > 0 && yjmsBucket[0].surface === "夜间模式",
+    `yjms Top-1 hijacked: got ${JSON.stringify(yjmsBucket.slice(0, 3))}`);
+
+  // 2b) Cross-source boost isolation: allowBoostExisting=false source must not piggyback its jianpin score
+  const hitYsjsTrie = lookupWordInPack(advMerged.bytes, ["you", "se", "jin", "shu"], "有色金属");
+  assert.ok(hitYsjsTrie && hitYsjsTrie.score >= -2300,
+    `GSEG4 Trie boost failed for 有色金属: got ${JSON.stringify(hitYsjsTrie)}`);
+  const ysjsBucket = lookupJianpinBucketInPack(advMerged.bytes, "ysjs");
+  assert.ok(ysjsBucket.length > 0 && ysjsBucket[0].surface === "意思就是",
+    `Cross-source boost piggyback hijacked ysjs Top-1: got ${JSON.stringify(ysjsBucket.slice(0, 4))}`);
+  const hitYsjsJp = lookupJianpinInPack(advMerged.bytes, "ysjs", "有色金属");
+  assert.ok(hitYsjsJp && hitYsjsJp.score <= -3000,
+    `有色金属 jianpin score leaked above -3000: got ${JSON.stringify(hitYsjsJp)}`);
+
+  // 3) Deep-tail low-weight pruning
+  assert.equal(lookupWordInPack(advMerged.bytes, ["nei", "bi", "cun"], "内碧村"), null,
+    "w<=10 3-char deep-tail entry 内碧村 must be pruned");
+  assert.ok(advMerged.stats.lowWeightLongDropped >= 1, "lowWeightLongDropped stat must increment");
+
+  // 4) Single-char & two-char consensus fusion
+  const hitTaHer = lookupWordInPack(advMerged.bytes, ["ta"], "她");
+  const hitTaIt = lookupWordInPack(advMerged.bytes, ["ta"], "它");
+  assert.ok(hitTaHer && hitTaIt && hitTaHer.score > hitTaIt.score, "singleCharFusion must rank 她 > 它");
+  const hitJingPin = lookupWordInPack(advMerged.bytes, ["jing", "pin"], "精品");
+  const hitCompetitor = lookupWordInPack(advMerged.bytes, ["jing", "pin"], "竞品");
+  assert.ok(hitJingPin && hitCompetitor && hitJingPin.rank === 0 && hitJingPin.score > hitCompetitor.score,
+    "twoCharFusion must rank 精品 > 竞品");
+
+  // 5) Systemic demotedVisibility recovery
+  const hitZiwei = lookupWordInPack(advMerged.bytes, ["zi", "wei"], "自慰");
+  const hitZiweiBenign = lookupWordInPack(advMerged.bytes, ["zi", "wei"], "自卫");
+  const hitZuoai = lookupWordInPack(advMerged.bytes, ["zuo", "ai"], "做爱");
+  const hitJinv = lookupWordInPack(advMerged.bytes, ["ji", "nv"], "妓女");
+  assert.ok(hitZiwei && hitZiweiBenign && hitZiwei.score >= -3200 && hitZiweiBenign.score > hitZiwei.score,
+    `demotedVisibility failed for 自慰: ${JSON.stringify({ hitZiwei, hitZiweiBenign })}`);
+  assert.ok(hitZuoai && hitZuoai.score === -2950, `demotedVisibility failed for 做爱: ${JSON.stringify(hitZuoai)}`);
+  assert.ok(hitJinv && hitJinv.score === -3637, `skipWords failed for 妓女: ${JSON.stringify(hitJinv)}`);
+
+  // 6) English boost canonical display casing sync (max -> Max)
+  const hitMax = lookupEnglishInPack(advMerged.bytes, "max");
+  assert.ok(hitMax && hitMax.display === "Max" && hitMax.score >= -1600,
+    `English boost casing sync failed for max: ${JSON.stringify(hitMax)}`);
+
+  // 7) skipAssoc & 8105 assoc filtering
+  const pingguoAssoc = lookupAssocInPack(advMerged.bytes, "苹果").map((x) => x.continuation);
+  assert.ok(!pingguoAssoc.includes("华为"), `skipAssoc failed: 苹果->华为 leaked into ${pingguoAssoc.slice(0, 6)}`);
+  const dongchengAssoc = lookupAssocInPack(advMerged.bytes, "东成").map((x) => x.continuation);
+  assert.ok(!dongchengAssoc.includes("瀬村"), `8105 assoc filter failed: 东成->瀬村 leaked into ${dongchengAssoc}`);
+
+  console.log("    Advanced unit tests OK (guardrails, pruning, fusion, demoted recovery, EN casing, assoc controls)");
 
   console.log("ALL WEB REPACKER TESTS PASSED!");
 }

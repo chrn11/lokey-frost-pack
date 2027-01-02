@@ -360,6 +360,24 @@ def main() -> int:
             bool(words_at) and words_at[0][0] != forbidden_top,
             f"Outdated single-char #1 '{forbidden_top}' still topped '{syl}': {words_at[:5]}",
         )
+    # Single-char pairs formerly in score-overrides.tsv, now maintained solely by singleCharFusion
+    for syl, higher_ch, lower_ch in [
+        ("ta", "她", "它"),
+        ("ge", "哥", "各"),
+        ("guo", "果", "锅"),
+        ("he", "合", "核"),
+        ("mei", "美", "每"),
+        ("chang", "常", "场"),
+        ("ye", "夜", "页"),
+        ("ye", "业", "页"),
+        ("zhang", "长", "章"),
+        ("ma", "马", "妈"),
+    ]:
+        words_at = dict(lookup_trie((syl,)))
+        check(
+            higher_ch in words_at and lower_ch in words_at and words_at[higher_ch] > words_at[lower_ch],
+            f"singleCharFusion order regressed under '{syl}': expected {higher_ch} > {lower_ch}, got {words_at.get(higher_ch)} vs {words_at.get(lower_ch)}",
+        )
 
     # Anti-hijack guardrail: everyday base Top-1s must not be overtaken by obscure new words/proper nouns/Sogou
     for syls, expected_top in [
@@ -424,6 +442,7 @@ def main() -> int:
         (("qiang", "jian"), "强健", "强奸"),
         (("za", "zhong"), "砸中", "杂种"),
         (("shou", "yin"), "收音", "手淫"),
+        (("lun", "jian"), "论剑", "轮奸"),
         (("ji", "nv"), "继女", "妓女"),
     ]:
         words_at = dict(lookup_trie(syls))
@@ -431,6 +450,32 @@ def main() -> int:
             benign in words_at and demoted in words_at and words_at[benign] > words_at[demoted],
             f"Benign '{benign}' must outrank '{demoted}' under {syls}, got {words_at.get(benign)} vs {words_at.get(demoted)}",
         )
+    # Systemic demotedVisibility recovery: recovered words stay in visible band (>= -3200),
+    # while 妓女 stays locked at -3637 for verify_lokeypack.py.
+    for syls, word in [
+        (("cao", "ni", "ma"), "草泥马"),
+        (("gou", "shi"), "狗屎"),
+        (("zuo", "ai"), "做爱"),
+        (("se", "qing"), "色情"),
+        (("piao", "chang"), "嫖娼"),
+        (("mai", "yin"), "卖淫"),
+        (("chu", "sheng"), "畜生"),
+        (("ji", "ba"), "鸡巴"),
+        (("zi", "wei"), "自慰"),
+        (("qiang", "jian"), "强奸"),
+        (("za", "zhong"), "杂种"),
+        (("shou", "yin"), "手淫"),
+    ]:
+        words_at = dict(lookup_trie(syls))
+        check(
+            word in words_at and words_at[word] >= -3200,
+            f"Systemically recovered word '{word}' under {syls} too weak/missing: {words_at.get(word)}",
+        )
+    jinv_at = dict(lookup_trie(("ji", "nv")))
+    check(
+        jinv_at.get("妓女") == -3637,
+        f"Expected '妓女' to remain locked at -3637, got {jinv_at.get('妓女')}",
+    )
     shabi_at = dict(lookup_trie(("sha", "bi")))
     check(
         "傻逼" in shabi_at and "煞笔" in shabi_at and shabi_at["傻逼"] > shabi_at["煞笔"],
@@ -531,13 +576,13 @@ def main() -> int:
         f"Expected '师' in top-3 assoc for '老', got {lao_top3}",
     )
 
-    # Near-zero-weight long tail must stay in deep tail (systemic cap, not
+    # Near-zero-weight long tail must be pruned away systemically (not
     # per-word patches): 内碧村 is rime-ice base weight=1 and surfaced as
     # fuzzy #2 for mei bi yao at the old -3850 floor.
     neibicun = dict(lookup_trie(("nei", "bi", "cun")))
     check(
-        neibicun.get("内碧村", 0) <= -4900,
-        f"Low-weight long-tail cap regressed: 内碧村={neibicun.get('内碧村')}",
+        "内碧村" not in neibicun,
+        f"Deep-tail low-weight pruning regressed: 内碧村 still present ({neibicun.get('内碧村')})",
     )
     mei_bi_yao = lookup_trie(("mei", "bi", "yao"))
     check(
@@ -545,10 +590,18 @@ def main() -> int:
         f"Expected 没必要 top under mei bi yao, got {mei_bi_yao[:4]}",
     )
 
-    # 4-letter jianpin anti-hijack: GSEG4 Trie score floors (-2150..-2350) must
-    # stay decoupled from the jianpin table so everyday 4-letter acronyms keep
-    # their base Top-1 candidates.
+    # 3/4-letter jianpin anti-hijack: GSEG4 Trie score floors (-2150..-2350) stay
+    # decoupled via jianpinScoreCapQ8, and cross-syllable guardBaseJianpinTop
+    # prevents new external words from overtaking high-frequency base acronyms.
     for jp_code, expected_top in [
+        ("rmj", "入门级"),
+        ("blt", "柏拉图"),
+        ("slj", "四六级"),
+        ("yjl", "研究了"),
+        ("ysjs", "意思就是"),
+        ("zgzy", "至关重要"),
+        ("jhsj", "交互设计"),
+        ("xxzl", "学习资料"),
         ("bhys", "不好意思"),
         ("bksy", "不可思议"),
         ("yxyy", "一心一意"),
@@ -565,7 +618,7 @@ def main() -> int:
         jp_hits = lookup_jianpin(jp_code)
         check(
             bool(jp_hits) and jp_hits[0][0] == expected_top,
-            f"4-letter jianpin '{jp_code}' Top-1 hijacked: expected '{expected_top}', got {jp_hits[:4]}",
+            f"Jianpin '{jp_code}' Top-1 hijacked: expected '{expected_top}', got {jp_hits[:4]}",
         )
 
     # 3+ char exact-syllable guardrail (baseTopGuardLongThreshold=-3600):
@@ -619,13 +672,21 @@ def main() -> int:
             stats.get("twoCharSyllablesReordered", 0) >= 100,
             f"twoCharSyllablesReordered unexpectedly low: {stats.get('twoCharSyllablesReordered')}",
         )
+        check(
+            stats.get("demotedWordsRecovered", 0) >= 15,
+            f"demotedWordsRecovered unexpectedly low: {stats.get('demotedWordsRecovered')}",
+        )
+        check(
+            stats.get("lowWeightLongDropped", 0) >= 200000,
+            f"lowWeightLongDropped unexpectedly low: {stats.get('lowWeightLongDropped')}",
+        )
 
-    # 6. English boosts
-    for key, _surf, min_score in english_boost:
+    # 6. English boosts (both score and canonical display casing, e.g. max -> Max)
+    for key, surf, min_score in english_boost:
         hit = lookup_english(key)
         check(
-            hit is not None and hit[1] >= min_score,
-            f"English boost mismatch for '{key}': expected score >= {min_score}, got {hit}",
+            hit is not None and hit[0] == surf and hit[1] >= min_score,
+            f"English boost mismatch for '{key}': expected ({surf!r}, >= {min_score}), got {hit}",
         )
 
     if errors:

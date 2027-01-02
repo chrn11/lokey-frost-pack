@@ -1546,9 +1546,11 @@
     report(22, "正在去重合并自定义专业词条…");
 
     // Deduplicate incoming custom entries first (`(surface + \0 + sylKey)` -> max calibrated score)
+    const protectBaseExisting = !!(options && options.protectBaseExisting);
     const dedupCn = new Map();
     const dedupEn = new Map();
     let rawInputEntries = 0;
+    let lowWeightLongDropped = 0;
 
     for (let sIdx = 0; sIdx < (parsedSources || []).length; sIdx++) {
       const src = parsedSources[sIdx];
@@ -1568,6 +1570,7 @@
         srcOpts && Number.isFinite(srcOpts.defaultScoreQ8) ? Math.round(srcOpts.defaultScoreQ8) : null;
       const allowBeatBaseTop = !!(srcOpts && srcOpts.allowBeatBaseTop);
       const allowBoostExisting = !!(srcOpts && srcOpts.allowBoostExisting);
+      const canBoostExisting = !protectBaseExisting || allowBoostExisting;
       // Association generation uses raw entry weight, decoupled from the
       // calibrated candidate score. Sources whose candidate scores were
       // deliberately lowered (hot words, proper nouns) may declare an
@@ -1582,6 +1585,14 @@
         srcOpts && Number.isFinite(srcOpts.assocWeightScale) && srcOpts.assocWeightScale >= 0
           ? srcOpts.assocWeightScale
           : weightScale;
+      // Optional systemic deep-tail pruning: drop ultra-low-weight long entries
+      // (e.g. w<=10 villages/encyclopedia fragments, 5+ char flat-weight sentences)
+      // before entering the Trie/Jianpin/Assoc tables. Stronger sources containing
+      // the same phrase still add it normally, and base-pack words are untouched.
+      const dropMinLen =
+        srcOpts && Number.isFinite(srcOpts.dropMinLen) ? Math.round(srcOpts.dropMinLen) : null;
+      const dropMaxWeight =
+        srcOpts && Number.isFinite(srcOpts.dropMaxWeight) ? srcOpts.dropMaxWeight : null;
       // Systemic tail cap for near-zero-weight long entries (village names,
       // encyclopedia fragments): a source may cap entries at/below a raw
       // weight threshold with at least N characters to a deep-tail score,
@@ -1631,6 +1642,16 @@
           acronym += item.syllables[k][0];
         }
         if (!valid) continue;
+        const charLen = Array.from(item.surface).length;
+        if (
+          dropMinLen !== null &&
+          dropMaxWeight !== null &&
+          charLen >= dropMinLen &&
+          (!item.hasExplicitWeight || !(item.weight > dropMaxWeight))
+        ) {
+          lowWeightLongDropped++;
+          continue;
+        }
         let scoreQ8;
         if (fixedScoreQ8 !== null) {
           scoreQ8 = fixedScoreQ8;
@@ -1643,7 +1664,7 @@
         if (srcMaxQ8 !== null && scoreQ8 > srcMaxQ8) scoreQ8 = srcMaxQ8;
         if (
           lowWeightLongCapQ8 !== null &&
-          Array.from(item.surface).length >= lowWeightMinLen &&
+          charLen >= lowWeightMinLen &&
           (!item.hasExplicitWeight || !(item.weight > lowWeightThreshold)) &&
           scoreQ8 > lowWeightLongCapQ8
         ) {
@@ -1676,21 +1697,26 @@
             acronym,
             scoreQ8,
             jpScoreQ8: itemJpScoreQ8,
+            boostScoreQ8: canBoostExisting ? scoreQ8 : -32768,
+            boostJpScoreQ8: canBoostExisting ? itemJpScoreQ8 : -32768,
             weight: assocWeight,
             allowBeatBaseTop,
-            allowBoostExisting,
+            allowBoostExisting: canBoostExisting,
           });
         } else {
           if (scoreQ8 > prev.scoreQ8) prev.scoreQ8 = scoreQ8;
           if (itemJpScoreQ8 > prev.jpScoreQ8) prev.jpScoreQ8 = itemJpScoreQ8;
+          if (canBoostExisting) {
+            if (scoreQ8 > prev.boostScoreQ8) prev.boostScoreQ8 = scoreQ8;
+            if (itemJpScoreQ8 > prev.boostJpScoreQ8) prev.boostJpScoreQ8 = itemJpScoreQ8;
+            prev.allowBoostExisting = true;
+          }
           if (assocWeight > prev.weight) prev.weight = assocWeight;
           if (allowBeatBaseTop) prev.allowBeatBaseTop = true;
-          if (allowBoostExisting) prev.allowBoostExisting = true;
         }
       }
     }
 
-    const protectBaseExisting = !!(options && options.protectBaseExisting);
     const guardBaseTopWords = !!(options && options.guardBaseTopWords);
     const baseTopGuardThreshold =
       options && Number.isFinite(options.baseTopGuardThreshold) ? options.baseTopGuardThreshold : -3200;
@@ -1733,19 +1759,26 @@
       let refBytes = null;
 
       let wordItem = matchedExisting;
+      let entryJpCap = entry.jpScoreQ8;
       if (matchedExisting) {
         finalSOff = matchedExisting.sOff;
         finalSLen = matchedExisting.sLen;
-        if ((!protectBaseExisting || entry.allowBoostExisting) && entry.scoreQ8 > matchedExisting.score) {
+        if (entry.allowBoostExisting && entry.boostScoreQ8 > matchedExisting.score) {
           // Record the desired boosted score; the base-order pass below
           // may hold it back so it cannot leapfrog the word above it.
-          matchedExisting.desiredScore = entry.scoreQ8;
-          if (!preserveBaseWordOrder) matchedExisting.score = entry.scoreQ8;
+          matchedExisting.desiredScore = entry.boostScoreQ8;
+          if (!preserveBaseWordOrder) matchedExisting.score = entry.boostScoreQ8;
+          finalScore = entry.boostScoreQ8;
           updatedExistingWords++;
         } else {
           finalScore = matchedExisting.score;
           unchangedExistingWords++;
         }
+        const baseSc =
+          matchedExisting.baseScore !== null && matchedExisting.baseScore !== undefined
+            ? matchedExisting.baseScore
+            : matchedExisting.score;
+        entryJpCap = entry.allowBoostExisting ? Math.max(baseSc, entry.boostJpScoreQ8) : baseSc;
       } else {
         if (guardBaseTopWords && !entry.allowBeatBaseTop) {
           let baseTopScore = null;
@@ -1795,7 +1828,7 @@
           sOff: finalSOff,
           sLen: finalSLen,
           score: finalScore,
-          jpCap: entry.jpScoreQ8,
+          jpCap: entryJpCap,
           bytes: refBytes || surfBytes,
           wordItem,
         });
@@ -2036,6 +2069,118 @@
       }
     }
 
+    // Systemic low-weight visibility recovery for over-demoted base words
+    // (e.g. official base -3637 list): lifts each matching base word (except
+    // explicitly skipped entries like 妓女) into a visible score band strictly
+    // behind common benign homophones at the same syllable node.
+    const demotedVisibility =
+      options && options.demotedVisibility ? options.demotedVisibility : null;
+    let demotedWordsRecovered = 0;
+    if (demotedVisibility && demotedVisibility.words) {
+      const wordSet =
+        demotedVisibility.words instanceof Set
+          ? demotedVisibility.words
+          : new Set(demotedVisibility.words);
+      const skipSet = demotedVisibility.skipWords
+        ? demotedVisibility.skipWords instanceof Set
+          ? demotedVisibility.skipWords
+          : new Set(demotedVisibility.skipWords)
+        : new Set();
+      const baseDemotedScore = Number.isFinite(demotedVisibility.baseScore)
+        ? Math.round(demotedVisibility.baseScore)
+        : -3637;
+      const targetCeiling = Number.isFinite(demotedVisibility.targetCeiling)
+        ? Math.round(demotedVisibility.targetCeiling)
+        : -2950;
+      const targetFloor = Number.isFinite(demotedVisibility.targetFloor)
+        ? Math.round(demotedVisibility.targetFloor)
+        : -3350;
+      const benignThreshold = Number.isFinite(demotedVisibility.benignThreshold)
+        ? Math.round(demotedVisibility.benignThreshold)
+        : -3100;
+      const benignTopGuard = Number.isFinite(demotedVisibility.benignTopGuard)
+        ? Math.round(demotedVisibility.benignTopGuard)
+        : -3300;
+      const benignMargin = Number.isFinite(demotedVisibility.benignMargin)
+        ? Math.round(demotedVisibility.benignMargin)
+        : 60;
+
+      const decodeWordSurface = (w) =>
+        w.bytes
+          ? utf8Decoder.decode(w.bytes)
+          : utf8Decoder.decode(
+              baseUint8.subarray(oldPoolOff + w.sOff, oldPoolOff + w.sOff + w.sLen)
+            );
+      const walkStack = [{ nid: 0, syls: [] }];
+      while (walkStack.length > 0) {
+        const { nid, syls } = walkStack.pop();
+        const nBase = oldNodeOff + nid * 16;
+        const firstEdge = baseView.getUint32(nBase, true);
+        const eCount = baseView.getUint16(nBase + 4, true);
+        const wCount = baseView.getUint16(nBase + 6, true);
+        const firstWord = baseView.getUint32(nBase + 8, true);
+        if (syls.length >= 2 && wCount > 0) {
+          let matchSurf = false;
+          for (let i = 0; i < wCount; i++) {
+            const wOff = oldWordOff + (firstWord + i) * 8;
+            if (baseView.getInt16(wOff + 6, true) !== baseDemotedScore) continue;
+            const sOff = baseView.getUint32(wOff, true);
+            const sLen = baseView.getUint16(wOff + 4, true);
+            const surf = utf8Decoder.decode(
+              baseUint8.subarray(oldPoolOff + sOff, oldPoolOff + sOff + sLen)
+            );
+            if (wordSet.has(surf) && !skipSet.has(surf)) {
+              matchSurf = true;
+              break;
+            }
+          }
+          if (matchSurf) {
+            const list = ensureMutableWords(nid);
+            let lowestCommonBenign = null;
+            let highestBenign = null;
+            for (const w of list) {
+              if (w.baseScore === null || w.baseScore === undefined || w.rareDemoted) continue;
+              const surf = decodeWordSurface(w);
+              if (wordSet.has(surf)) continue;
+              if (highestBenign === null || w.score > highestBenign) highestBenign = w.score;
+              if (w.score >= benignThreshold) {
+                if (lowestCommonBenign === null || w.score < lowestCommonBenign) {
+                  lowestCommonBenign = w.score;
+                }
+              }
+            }
+            let target = targetCeiling;
+            if (lowestCommonBenign !== null) {
+              target = Math.min(target, lowestCommonBenign - benignMargin);
+            } else if (highestBenign !== null && highestBenign >= benignTopGuard) {
+              target = Math.min(target, highestBenign - benignMargin);
+            }
+            target = clamp(target, targetFloor, targetCeiling);
+            const acronym = syls.map((x) => x[0]).join("");
+            const codeBE = packCodeBE(acronym);
+            for (const w of list) {
+              if (w.baseScore !== baseDemotedScore) continue;
+              const surf = decodeWordSurface(w);
+              if (!wordSet.has(surf) || skipSet.has(surf)) continue;
+              if (target > w.score) {
+                w.score = target;
+                if (!newJianpinByKey.has(codeBE)) newJianpinByKey.set(codeBE, []);
+                jianpinOverrideScores.set(acronym + "\x00" + surf, target);
+                demotedWordsRecovered++;
+              }
+            }
+          }
+        }
+        for (let i = 0; i < eCount; i++) {
+          const eBase = oldEdgeOff + (firstEdge + i) * 8;
+          const sid = baseView.getUint16(eBase, true);
+          const childId = baseView.getUint32(eBase + 4, true);
+          const syl = info.idToSyl[sid];
+          if (syl) walkStack.push({ nid: childId, syls: [...syls, syl] });
+        }
+      }
+    }
+
     // Score overrides: owner-maintained calibration for high-frequency
     // function words whose base-pack order fights modern spoken usage
     // (or the owner's reported habits). Applied after rare-single
@@ -2209,7 +2354,8 @@
         const dLen = baseView.getUint16(eBase + 10, true);
         const sc = baseView.getInt16(eBase + 12, true);
         const lowerKey = utf8Decoder.decode(baseUint8.subarray(oldPoolOff + lOff, oldPoolOff + lOff + lLen));
-        enMap.set(lowerKey, { lOff, dOff, lLen, dLen, score: sc });
+        const display = utf8Decoder.decode(baseUint8.subarray(oldPoolOff + dOff, oldPoolOff + dOff + dLen));
+        enMap.set(lowerKey, { lOff, dOff, lLen, dLen, score: sc, display });
       }
       for (const [lowerKey, customEn] of dedupEn.entries()) {
         const prev = enMap.get(lowerKey);
@@ -2222,6 +2368,7 @@
             lLen: lkIntern.sLen,
             dLen: dpIntern.sLen,
             score: customEn.score,
+            display: customEn.surface,
           });
           addedEnWords++;
         } else if (customEn.score > prev.score) {
@@ -2232,12 +2379,14 @@
             lLen: prev.lLen,
             dLen: dpIntern.sLen,
             score: customEn.score,
+            display: customEn.surface,
           });
         }
       }
       // English boost: a small owner list (device-ecosystem terms) forced
-      // above Chinese assembled candidates in mixed input. Existing
-      // entries keep their display form; missing keys are created.
+      // above Chinese assembled candidates in mixed input. Syncs canonical
+      // display casing (e.g. max -> Max) for existing entries and creates
+      // missing keys.
       for (const boost of englishBoost) {
         if (!boost || typeof boost.key !== "string" || !Number.isFinite(boost.score)) {
           englishBoostMissed.push(String(boost && boost.key));
@@ -2248,6 +2397,15 @@
         const prev = enMap.get(key);
         if (prev) {
           if (score > prev.score) prev.score = score;
+          if (typeof boost.surface === "string" && boost.surface && boost.surface !== prev.display) {
+            const dpIntern =
+              boost.surface === key
+                ? { sOff: prev.lOff, sLen: prev.lLen }
+                : internNewString(boost.surface);
+            prev.dOff = dpIntern.sOff;
+            prev.dLen = dpIntern.sLen;
+            prev.display = boost.surface;
+          }
           englishBoostApplied++;
         } else if (typeof boost.surface === "string" && boost.surface) {
           const lkIntern = internNewString(key);
@@ -2255,6 +2413,7 @@
           enMap.set(key, {
             lOff: lkIntern.sOff, dOff: dpIntern.sOff,
             lLen: lkIntern.sLen, dLen: dpIntern.sLen, score,
+            display: boost.surface,
           });
           addedEnWords++;
           englishBoostApplied++;
@@ -2535,6 +2694,21 @@
     // Prepare Jianpin section bytes (`jpSectionBytes`)
     let jpSectionBytes = null;
     let finalJpCount = info.jpCount;
+    const guardBaseJianpinTop = !!(
+      options &&
+      (options.guardBaseJianpinTop !== undefined
+        ? options.guardBaseJianpinTop
+        : options.guardBaseTopWords)
+    );
+    const baseJpGuardThreshold =
+      options && Number.isFinite(options.baseJpGuardThreshold)
+        ? Math.round(options.baseJpGuardThreshold)
+        : -3000;
+    const baseJpGuardMargin =
+      options && Number.isFinite(options.baseJpGuardMargin)
+        ? Math.round(options.baseJpGuardMargin)
+        : 100;
+    let newJianpinGuarded = 0;
 
     if (newJianpinByKey.size === 0) {
       jpSectionBytes = baseUint8.subarray(info.jpOff, info.jpOff + info.jpCount * 16);
@@ -2550,12 +2724,15 @@
 
       function emitMergedBucket(codeBE, existingSliceStart, existingSliceEnd, addedItems) {
         const combined = [];
+        let baseJpTopScore = null;
         for (let j = existingSliceStart; j < existingSliceEnd; j++) {
           const rOff = oldJpOff + j * 16;
+          const bScore = baseView.getInt16(rOff + 14, true);
+          if (baseJpTopScore === null || bScore > baseJpTopScore) baseJpTopScore = bScore;
           combined.push({
             sOff: baseView.getUint32(rOff + 8, true),
             sLen: baseView.getUint16(rOff + 12, true),
-            score: baseView.getInt16(rOff + 14, true),
+            score: bScore,
           });
         }
         for (let j = 0; j < addedItems.length; j++) {
@@ -2564,7 +2741,31 @@
           // applies to the jianpin index too, then apply any decoupled
           // source jianpin score cap (e.g. GSEG4 collocations).
           const rawScore = item.wordItem ? item.wordItem.score : item.score;
-          const jpScore = Number.isFinite(item.jpCap) ? Math.min(rawScore, item.jpCap) : rawScore;
+          let jpScore = Number.isFinite(item.jpCap) ? Math.min(rawScore, item.jpCap) : rawScore;
+          // Cross-syllable jianpin Top-1 guardrail: newly added external words
+          // and boosted non-top base words from a different syllable node must
+          // not hijack high-frequency base jianpin Top-1 candidates
+          // (e.g. rmj: 入门级, blt: 柏拉图, ysjs: 意思就是).
+          const baseSc =
+            item.wordItem && item.wordItem.baseScore !== null && item.wordItem.baseScore !== undefined
+              ? item.wordItem.baseScore
+              : null;
+          const canGuard =
+            guardBaseJianpinTop &&
+            baseJpTopScore !== null &&
+            baseJpTopScore >= baseJpGuardThreshold &&
+            (!item.wordItem || !item.wordItem.isCustomPriority) &&
+            (baseSc === null || baseSc < baseJpTopScore);
+          if (canGuard) {
+            let guardedJp = Math.max(-15000, baseJpTopScore - baseJpGuardMargin);
+            if (baseSc !== null) {
+              guardedJp = Math.min(baseJpTopScore - 1, Math.max(baseSc, guardedJp));
+            }
+            if (jpScore > guardedJp) {
+              jpScore = guardedJp;
+              newJianpinGuarded++;
+            }
+          }
           combined.push({
             sOff: item.sOff,
             sLen: item.sLen,
@@ -2849,6 +3050,9 @@
         demotedRareSingleChars,
         orderPreservedAdjusted,
         newWordsGuarded,
+        newJianpinGuarded,
+        lowWeightLongDropped,
+        demotedWordsRecovered,
         singleCharSyllablesReordered,
         twoCharSyllablesReordered,
         scoreOverridesApplied,

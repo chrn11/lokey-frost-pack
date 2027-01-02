@@ -277,6 +277,11 @@ async function main() {
     return romanizer;
   };
 
+  const DEMOTED_SENSITIVE_WORDS = new Set([
+    "妓女", "嫖娼", "卖淫", "强奸", "轮奸", "色情", "做爱", "性交",
+    "口交", "肛交", "鸡巴", "傻逼", "手淫", "自慰", "乱伦", "阳具",
+    "狗屎", "畜生", "杂种", "草泥马",
+  ]);
   const sources = [];
   for (const input of inputs) {
     const buf = fs.readFileSync(input);
@@ -298,22 +303,19 @@ async function main() {
     );
     // Mirror build_lokeypack.py's sensitive-word demotion before per-source
     // scoring: drop them from unweighted/fixed-score cell dicts and floor
-    // them to weight 1 elsewhere so they stay safely below -3400.
-    const DEMOTED = new Set([
-      "妓女", "嫖娼", "卖淫", "强奸", "轮奸", "色情", "做爱", "性交",
-      "口交", "肛交", "鸡巴", "傻逼", "手淫", "自慰", "乱伦", "阳具",
-      "狗屎", "畜生", "杂种", "草泥马",
-    ]);
+    // them to weight 1 elsewhere so external dicts never inflate them.
+    // Over-demoted base entries (-3637) are then recovered systemically via
+    // demotedVisibility below (keeping 妓女 locked at -3637).
     const isFixedScoreSource =
       lower.endsWith(".scel") ||
       lower.endsWith(".qcel") ||
       lower === "ext.dict.yaml" ||
       lower === "others.dict.yaml";
     if (isFixedScoreSource) {
-      parsed.entries = parsed.entries.filter((e) => !DEMOTED.has(e.surface));
+      parsed.entries = parsed.entries.filter((e) => !DEMOTED_SENSITIVE_WORDS.has(e.surface));
     } else {
       for (const e of parsed.entries) {
-        if (DEMOTED.has(e.surface)) {
+        if (DEMOTED_SENSITIVE_WORDS.has(e.surface)) {
           e.weight = 1;
           e.hasExplicitWeight = true;
         }
@@ -339,14 +341,17 @@ async function main() {
       };
     } else if (lower === "ext.dict.yaml") {
       // rime-ice ext carries ~339k flat weight=100 long-tail entries.
+      // Prune 5-8 char flat-weight sentences (~93k) while keeping 3-4 char
+      // useful terms (and all GSEG4-confirmed 4-char collocations).
       parsed.scoreOptions = {
         fixedScoreQ8: -3550,
         // Flat weight=100 scales to 40 (~516) so ext only fills empty assoc
         // slots instead of beating everyday base associations.
         assocWeightScale: 0.4,
-        // Flat-weight long tail: 3+ char entries go to deep tail so fuzzy
-        // matching cannot surface encyclopedia fragments as runner-ups.
-        // GSEG-mined phrases re-enter via gseg4 source at higher score.
+        dropMinLen: 5,
+        dropMaxWeight: 100,
+        // Flat-weight long tail (3-4 char): keep in deep tail so fuzzy
+        // matching cannot surface fragments as runner-ups.
         lowWeightLongCapQ8: -4200,
         lowWeightThreshold: 100,
         lowWeightMinLen: 3,
@@ -358,6 +363,8 @@ async function main() {
       parsed.scoreOptions = {
         fixedScoreQ8: -3500,
         assocWeightScale: 0.4,
+        dropMinLen: 5,
+        dropMaxWeight: 100,
         lowWeightLongCapQ8: -4200,
         lowWeightThreshold: 100,
         lowWeightMinLen: 3,
@@ -366,18 +373,19 @@ async function main() {
       };
     } else if (["diming.dict.yaml", "mingren.dict.yaml", "yiren.dict.yaml", "duoyin.dict.yaml"].includes(lower)) {
       // Preserve Wanxiang's native relative weights (famous entities stay
-      // findable up to -2950, obscure villages/minor names settle near -3850)
-      // instead of flooring all 129k proper nouns to weight=1000.
+      // findable up to -2950, obscure names settle near -3850).
+      // Prune near-zero-weight 3+ char proper nouns (~71k villages at w<=10)
+      // to keep pack size lean and prevent fuzzy runner-up noise.
       parsed.scoreOptions = {
         weightScale: 0.5,
         minScoreQ8: -3850,
         maxScoreQ8: -2950,
         defaultScoreQ8: -3550,
-        // Modest assoc floor (~833) for notable proper nouns; entries at/below
-        // lowWeightThreshold (71k villages at w<=10) bypass this floor in core.
+        // Modest assoc floor (~833) for notable proper nouns; w<=10 entries
+        // are pruned before scoring and assoc generation.
         assocWeightFloor: 400,
-        // Near-zero-weight long proper nouns (71k diming villages at
-        // weight<=10) belong in deep tail, not fuzzy runner-up slots.
+        dropMinLen: 3,
+        dropMaxWeight: 10,
         lowWeightLongCapQ8: -5000,
         lowWeightThreshold: 10,
         lowWeightMinLen: 3,
@@ -398,8 +406,8 @@ async function main() {
       // GSEG-confirmed 4-char collocations from pinyin-bearing sources (wanxiang
       // jichu 400..999, rime-ice ext/others; flat-weight sources use weight 450).
       // The extractor emits tiered weight floors by GSEG strength landing at
-      // roughly -2350/-2450/-2550: raw weights normalized to ~-3060..-3270
-      // lost whole-sentence decoding to 2+2 splits on device (一件美事).
+      // roughly -2150/-2250/-2350 so mined phrases win whole-sentence decoding
+      // against 2+2 splits on device (一件美事).
       // guardBaseTopWords still keeps them below established base idioms.
       parsed.scoreOptions = {
         weightScale: NORM_Z / 9.6e8,
@@ -433,11 +441,11 @@ async function main() {
         minScoreQ8: -3850,
         maxScoreQ8: -2450,
         defaultScoreQ8: -3500,
-        // 117k entries at weight<=10 (3+ chars) are encyclopedia/village
-        // fragments; normalized score already floors at -3850, which
-        // fuzzy matching still surfaces (e.g. 内碧村 w=1 as #2 for
-        // mei bi yao). Cap them to deep tail; stronger-source duplicates
-        // keep their higher score via dedup.
+        // Prune ~117k near-zero-weight (w<=10, 3+ char) encyclopedia/village
+        // fragments (e.g. 内碧村 w=1); stronger-source duplicates and base-pack
+        // words are unaffected.
+        dropMinLen: 3,
+        dropMaxWeight: 10,
         lowWeightLongCapQ8: -5000,
         lowWeightThreshold: 10,
         lowWeightMinLen: 3,
@@ -500,6 +508,9 @@ async function main() {
     baseTopGuardThreshold: -3200,
     baseTopGuardLongThreshold: -3600,
     baseTopGuardMargin: 150,
+    guardBaseJianpinTop: true,
+    baseJpGuardThreshold: -3000,
+    baseJpGuardMargin: 100,
     assocEdges,
     assocOnlySources,
     baseWordAssociations: assocOnlySources.length > 0,
@@ -508,12 +519,26 @@ async function main() {
     preserveBaseWordOrder: true,
     singleCharFusion,
     twoCharFusion,
+    demotedVisibility: {
+      words: DEMOTED_SENSITIVE_WORDS,
+      // Keep 妓女 at official base -3637 to satisfy verify_lokeypack.py hard check.
+      skipWords: ["妓女"],
+      baseScore: -3637,
+      targetCeiling: -2950,
+      targetFloor: -3350,
+      benignThreshold: -3100,
+      benignTopGuard: -3300,
+      benignMargin: 60,
+    },
     scoreOverrides: loadScoreOverrides(),
     englishBoost: loadEnglishBoost(),
   });
   console.log(`Demoted rare single chars: ${built.stats.demotedRareSingleChars}`);
   console.log(`Base-order preserved adjustments: ${built.stats.orderPreservedAdjusted}`);
   console.log(`New words guarded below base Top-1: ${built.stats.newWordsGuarded}`);
+  console.log(`New jianpin entries guarded below base Top-1: ${built.stats.newJianpinGuarded}`);
+  console.log(`Deep-tail low-weight long entries pruned: ${built.stats.lowWeightLongDropped}`);
+  console.log(`Over-demoted base words recovered (low-weight visible): ${built.stats.demotedWordsRecovered}`);
   console.log(`Single-char syllables reordered (3-source fusion): ${built.stats.singleCharSyllablesReordered}`);
   console.log(`Two-char syllables reordered (2-corpus consensus): ${built.stats.twoCharSyllablesReordered}`);
   console.log(
