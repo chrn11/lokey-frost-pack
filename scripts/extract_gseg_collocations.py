@@ -31,6 +31,28 @@ DISALLOWED_BOUNDARY_HEAD = frozenset({"的", "地", "得", "了", "着", "过", 
 # mid/high-frequency Wanxiang collocations.
 FLAT_WEIGHT = 450
 
+# Score-floor tiers by GSEG confirmation strength. Raw mined weights
+# (400..999, flat 450) normalize to about -3060..-3270 in the merged pack,
+# which loses whole-sentence decoding to 2+2 splits of common words
+# (e.g. 一件美事 -3194 vs 一件+美食 on device, despite winning a naive
+# score sum). Emitting a tiered weight floor instead lands mined phrases
+# at roughly -2350 / -2450 / -2550 after the wrapper's NORM_Z scaling
+# (weight * 2.28e8/9.6e8, score = log10(w/NORM_Z)*512), high enough to
+# compete as a whole word, while guardBaseTopWords still keeps them
+# below established base-pack idioms in the same syllable group.
+GSEG_WEIGHT_FLOORS = (
+    (320, 24685),  # -> about -2350
+    (250, 15744),  # -> about -2450
+    (0, 10042),    # -> about -2550
+)
+
+
+def floored_weight(weight: int, gseg: int) -> int:
+    for min_gseg, floor in GSEG_WEIGHT_FLOORS:
+        if gseg >= min_gseg:
+            return max(weight, floor)
+    return weight
+
 
 def open_gseg_reader(pack_path: Path):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -93,9 +115,11 @@ def scan_source(spec, rd, min_gseg_default, stats, cands):
             if surface[0] in DISALLOWED_BOUNDARY_HEAD or surface[-1] in DISALLOWED_BOUNDARY_TAIL:
                 st["boundary"] += 1
                 continue
-            if rd.score_transition("", surface[:2], surface[2:]) < min_gseg:
+            gseg = rd.score_transition("", surface[:2], surface[2:])
+            if gseg < min_gseg:
                 continue
             st["kept"] += 1
+            weight = floored_weight(weight, gseg)
             key = (surface, " ".join(syls))
             if key not in cands or cands[key][0] < weight:
                 cands[key] = (weight, tag)
