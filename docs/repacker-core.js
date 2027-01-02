@@ -1697,6 +1697,70 @@
       }
     }
 
+    // Score overrides: owner-maintained calibration for high-frequency
+    // function words whose base-pack order fights modern spoken usage
+    // (or the owner's reported habits). Applied after rare-single
+    // demotion and base-order preservation, before emit, so an override
+    // deliberately bypasses the preset cap and the preserved gaps.
+    // Misses are reported in stats, never silently dropped.
+    const scoreOverrides = Array.isArray(options && options.scoreOverrides)
+      ? options.scoreOverrides
+      : [];
+    let scoreOverridesApplied = 0;
+    const scoreOverridesMissed = [];
+    const jianpinOverrideScores = new Map(); // acronym + "\x00" + surface -> score
+    if (scoreOverrides.length > 0) {
+      const lookupChild = (nodeId, sid) => {
+        const m = dirtyEdges.get(nodeId);
+        if (m) return m.has(sid) ? m.get(sid) : null;
+        if (nodeId >= oldNodeCount) return null;
+        const nBase = oldNodeOff + nodeId * 16;
+        const firstEdge = baseView.getUint32(nBase, true);
+        const eCount = baseView.getUint16(nBase + 4, true);
+        let lo = 0, hi = eCount - 1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1;
+          const midSid = baseView.getUint16(oldEdgeOff + (firstEdge + mid) * 8, true);
+          if (midSid === sid) return baseView.getUint32(oldEdgeOff + (firstEdge + mid) * 8 + 4, true);
+          if (midSid < sid) lo = mid + 1;
+          else hi = mid - 1;
+        }
+        return null;
+      };
+      for (const ov of scoreOverrides) {
+        if (!ov || typeof ov.surface !== "string" || !Array.isArray(ov.syllables) ||
+            !Number.isFinite(ov.score)) {
+          scoreOverridesMissed.push(String(ov && ov.surface));
+          continue;
+        }
+        let nodeId = 0;
+        let ok = true;
+        for (const syl of ov.syllables) {
+          const sid = info.sylToId.get(syl);
+          if (!sid) { ok = false; break; }
+          nodeId = lookupChild(nodeId, sid);
+          if (nodeId === null) { ok = false; break; }
+        }
+        if (!ok) { scoreOverridesMissed.push(ov.surface); continue; }
+        const list = ensureMutableWords(nodeId);
+        const surfBytes = utf8Encoder.encode(ov.surface);
+        let hit = null;
+        for (const w of list) {
+          const eq = w.bytes
+            ? bytesEqual(w.bytes, 0, w.sLen, surfBytes, 0, surfBytes.byteLength)
+            : bytesEqual(baseUint8, oldPoolOff + w.sOff, w.sLen, surfBytes, 0, surfBytes.byteLength);
+          if (eq) { hit = w; break; }
+        }
+        if (!hit) { scoreOverridesMissed.push(ov.surface); continue; }
+        hit.score = Math.max(-15000, Math.min(32767, Math.round(ov.score)));
+        scoreOverridesApplied++;
+        if (ov.syllables.length >= 2) {
+          const acronym = ov.syllables.map((x) => x[0]).join("");
+          jianpinOverrideScores.set(acronym + "\x00" + ov.surface, hit.score);
+        }
+      }
+    }
+
     // Finalize all dirty word arrays once before DFS
     for (const [nodeId, list] of dirtyWords.entries()) {
       list.sort((a, b) => b.score - a.score);
@@ -1762,7 +1826,12 @@
     let finalEnCount = info.enCount;
     let addedEnWords = 0;
 
-    if (dedupEn.size === 0) {
+    const englishBoost = Array.isArray(options && options.englishBoost)
+      ? options.englishBoost
+      : [];
+    let englishBoostApplied = 0;
+    const englishBoostMissed = [];
+    if (dedupEn.size === 0 && englishBoost.length === 0) {
       enSectionBytes = baseUint8.subarray(info.enOff, info.enOff + info.enCount * 16);
     } else {
       const enMap = new Map();
@@ -1798,6 +1867,33 @@
             dLen: dpIntern.sLen,
             score: customEn.score,
           });
+        }
+      }
+      // English boost: a small owner list (device-ecosystem terms) forced
+      // above Chinese assembled candidates in mixed input. Existing
+      // entries keep their display form; missing keys are created.
+      for (const boost of englishBoost) {
+        if (!boost || typeof boost.key !== "string" || !Number.isFinite(boost.score)) {
+          englishBoostMissed.push(String(boost && boost.key));
+          continue;
+        }
+        const key = boost.key.toLowerCase();
+        const score = Math.max(-15000, Math.min(32767, Math.round(boost.score)));
+        const prev = enMap.get(key);
+        if (prev) {
+          if (score > prev.score) prev.score = score;
+          englishBoostApplied++;
+        } else if (typeof boost.surface === "string" && boost.surface) {
+          const lkIntern = internNewString(key);
+          const dpIntern = boost.surface === key ? lkIntern : internNewString(boost.surface);
+          enMap.set(key, {
+            lOff: lkIntern.sOff, dOff: dpIntern.sOff,
+            lLen: lkIntern.sLen, dLen: dpIntern.sLen, score,
+          });
+          addedEnWords++;
+          englishBoostApplied++;
+        } else {
+          englishBoostMissed.push(boost.key);
         }
       }
       const sortedEnKeys = Array.from(enMap.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -2048,6 +2144,21 @@
             // applies to the jianpin index too, not just the trie.
             score: addedItems[j].wordItem ? addedItems[j].wordItem.score : addedItems[j].score,
           });
+        }
+        if (jianpinOverrideScores.size > 0) {
+          let acronym = "";
+          for (let b = 7; b >= 0; b--) {
+            const byte = Number((codeBE >> BigInt(b * 8)) & 0xffn);
+            if (byte === 0) break;
+            acronym += String.fromCharCode(byte);
+          }
+          for (const cand of combined) {
+            const surface = utf8Decoder.decode(
+              newPoolBytes.subarray(cand.sOff, cand.sOff + cand.sLen)
+            );
+            const forced = jianpinOverrideScores.get(acronym + "\x00" + surface);
+            if (forced !== undefined) cand.score = forced;
+          }
         }
         combined.sort((a, b) => b.score - a.score);
         const isTwoLetter = ((codeBE >> 40n) & 0xffn) === 0n;
@@ -2311,6 +2422,10 @@
         baseAssocCount: info.assocCount,
         demotedRareSingleChars,
         orderPreservedAdjusted,
+        scoreOverridesApplied,
+        scoreOverridesMissed,
+        englishBoostApplied,
+        englishBoostMissed,
         hasGrammar: info.hasGram,
         gramBytes: info.gramLen,
         gramContexts: info.gramContextCount,
