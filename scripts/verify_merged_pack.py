@@ -455,6 +455,26 @@ def main() -> int:
         f"Expected '傻逼' to outrank '煞笔' under ('sha', 'bi'), got {shabi_at}",
     )
 
+    # GSEG-confirmed 4-char collocations from Wanxiang jichu (400..999)
+    for syls, expected_phrase in [
+        (("yi", "jian", "mei", "shi"), "一件美事"),
+        (("shi", "sha", "yi", "si"), "是啥意思"),
+        (("chi", "xia", "wu", "cha"), "吃下午茶"),
+        (("liao", "le", "yi", "xia"), "聊了一下"),
+        (("wo", "bu", "zai", "jia"), "我不在家"),
+    ]:
+        words_at = dict(lookup_trie(syls))
+        check(
+            expected_phrase in words_at and words_at[expected_phrase] >= -3400,
+            f"GSEG 4-char collocation '{expected_phrase}' missing/weak under {syls}: {words_at}",
+        )
+    # Promoting 一件美事 must not disturb everyday 2-char mei shi ordering
+    mei_shi_top3 = [w for w, _ in lookup_trie(("mei", "shi"))[:3]]
+    check(
+        mei_shi_top3 == ["没事", "美食", "美式"],
+        f"Unexpected 2-char ('mei', 'shi') top-3 ordering: {mei_shi_top3}",
+    )
+
     # 7. English boosts
     for key, _surf, min_score in english_boost:
         hit = lookup_english(key)

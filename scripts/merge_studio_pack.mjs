@@ -348,6 +348,18 @@ async function main() {
         allowBeatBaseTop: false,
         allowBoostExisting: false,
       };
+    } else if (lower === "wanxiang-jichu-gseg4.dict.yaml") {
+      // GSEG-confirmed 4-char collocations from Wanxiang jichu (weight 400..999).
+      // Normalized onto NORM_Z (~-3060..-3270): easily beats 2+2 Viterbi splits
+      // while staying safely below established base 4-char idioms.
+      parsed.scoreOptions = {
+        weightScale: NORM_Z / 9.6e8,
+        minScoreQ8: -3650,
+        maxScoreQ8: -2950,
+        defaultScoreQ8: -3300,
+        allowBeatBaseTop: false,
+        allowBoostExisting: false,
+      };
     } else if (lower === "base.dict.yaml") {
       // Normalize rime-ice base (~5.63e9 total weight, ~24.7x NORM_Z) back
       // onto Lokey's NORM_Z probability scale so fragment words don't slam

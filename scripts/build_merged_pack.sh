@@ -82,6 +82,7 @@ LOCAL_SHA="$(
   cd "${REPO_ROOT}" && sha256sum \
     docs/repacker-core.js \
     scripts/merge_studio_pack.mjs \
+    scripts/extract_gseg_collocations.py \
     scripts/build_merged_pack.sh \
     data/custom-words.dict.yaml \
     data/custom-assoc.tsv \
@@ -152,6 +153,14 @@ awk -F'\t' 'body && $0 !~ /^#/ && NF>=3 && ($3+0)>=1000 {print} /^\.\.\.$/ {body
   "${WORK_DIR}/rime-wanxiang/dicts/jichu.dict.yaml" > "${WORK_DIR}/wanxiang-jichu-hi.dict.yaml"
 echo "    Filtered Wanxiang jichu >= 1000: $(wc -l < "${WORK_DIR}/wanxiang-jichu-hi.dict.yaml") lines"
 
+# Extract GSEG-confirmed 4-char collocations (weight 400..999, GSEG(w[:2]->w[2:]) >= 180)
+python3 "${REPO_ROOT}/scripts/extract_gseg_collocations.py" \
+  --base-pack "${WORK_DIR}/base.lokeypack" \
+  --dict "${WORK_DIR}/rime-wanxiang/dicts/jichu.dict.yaml" \
+  --out "${WORK_DIR}/wanxiang-jichu-gseg4.dict.yaml" \
+  --min-weight 400 --max-weight 999 --min-gseg 180
+GSEG4_COUNT="$(awk 'body && NF {c++} /^\.\.\.$/ {body=1} END {print c+0}' "${WORK_DIR}/wanxiang-jichu-gseg4.dict.yaml")"
+
 # Recompute fingerprint with actual checked-out SHAs in case upstream advanced mid-run
 FINGERPRINT="$(
   printf 'base=%s\nice=%s\nwanxiang=%s\nsogou=%s\nlocal=%s\n' \
@@ -170,6 +179,7 @@ INPUTS=(
   "${WORK_DIR}/rime-wanxiang/dicts/yiren.dict.yaml"
   "${WORK_DIR}/rime-wanxiang/dicts/duoyin.dict.yaml"
   "${WORK_DIR}/wanxiang-jichu-hi.dict.yaml"
+  "${WORK_DIR}/wanxiang-jichu-gseg4.dict.yaml"
   "${REPO_ROOT}/data/custom-words.dict.yaml"
 )
 if [[ "${SOGOU_INCLUDED}" == "true" ]]; then
@@ -199,9 +209,9 @@ python3 "${REPO_ROOT}/scripts/verify_merged_pack.py" \
   --common-chars "${WORK_DIR}/rime-ice/cn_dicts/8105.dict.yaml" \
   --data-dir "${REPO_ROOT}/data"
 
-python3 - "${META_OUT}" "${STATS_OUT}" "${FINGERPRINT}" "${BASE_SHA}" "${ICE_SHA}" "${ICE_DATE}" "${WANXIANG_SHA}" "${WANXIANG_DATE}" "${SOGOU_INCLUDED}" <<'PY'
+python3 - "${META_OUT}" "${STATS_OUT}" "${FINGERPRINT}" "${BASE_SHA}" "${ICE_SHA}" "${ICE_DATE}" "${WANXIANG_SHA}" "${WANXIANG_DATE}" "${SOGOU_INCLUDED}" "${GSEG4_COUNT}" <<'PY'
 import json, sys
-out, stats_path, fp, base_sha, ice_sha, ice_date, wx_sha, wx_date, sogou = sys.argv[1:10]
+out, stats_path, fp, base_sha, ice_sha, ice_date, wx_sha, wx_date, sogou, gseg4 = sys.argv[1:11]
 stats = json.load(open(stats_path, encoding="utf-8"))
 with open(out, "w", encoding="utf-8") as f:
     json.dump({
@@ -213,6 +223,7 @@ with open(out, "w", encoding="utf-8") as f:
         "wanxiang_sha": wx_sha,
         "wanxiang_date": wx_date,
         "sogou_included": sogou == "true",
+        "gseg4_count": int(gseg4),
         "stats": stats,
     }, f, indent=2, ensure_ascii=False)
 PY

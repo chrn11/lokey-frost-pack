@@ -12,6 +12,7 @@ on:
     paths:
       - "docs/repacker-core.js"
       - "scripts/merge_studio_pack.mjs"
+      - "scripts/extract_gseg_collocations.py"
       - "scripts/build_merged_pack.sh"
       - "scripts/verify_lokeypack.py"
       - "scripts/verify_merged_pack.py"
@@ -22,6 +23,7 @@ on:
     paths:
       - "docs/repacker-core.js"
       - "scripts/merge_studio_pack.mjs"
+      - "scripts/extract_gseg_collocations.py"
       - "scripts/build_merged_pack.sh"
       - "scripts/verify_lokeypack.py"
       - "scripts/verify_merged_pack.py"
@@ -120,11 +122,11 @@ jobs:
           m = json.load(open("/tmp/build_meta.json", encoding="utf-8"))
           s = m["stats"]
           sogou_part = " + 搜狗流行新词" if m["sogou_included"] else "（本次跳过搜狗热词：上游下载不可用）"
-          print(f"白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词{sogou_part}，按语料尺度归一化合包 + 三源现代单字校准 + 首候选防劫持，每周构建。")
+          print(f"白霜（官方底座）+ 雾凇（rime-ice）+ 万象专业表/基础高频词{sogou_part}，按语料尺度归一化合包 + 三源现代单字校准 + GSEG 语法背书四字搭配 + 首候选防劫持，每周构建。")
           print()
           print(f"- 官方白霜底座 SHA-256：`{m['base_sha']}`")
           print(f"- 雾凇基线：`{m['ice_sha']}`（{m['ice_date']}），归一化合并 base + 长尾 ext/others；8105 生僻单字降权；tencent 仅作联想增强")
-          print(f"- 万象基线：`{m['wanxiang_sha']}`（{m['wanxiang_date']}），保留原权重合并地名/名人/艺人/多音 + 归一化基础表≥1000；zi 参与单字校准；全量基础表仅作联想增强")
+          print(f"- 万象基线：`{m['wanxiang_sha']}`（{m['wanxiang_date']}），保留原权重合并地名/名人/艺人/多音 + 归一化基础表≥1000 + GSEG 语法背书四字搭配（{m.get('gseg4_count', 0):,} 条）；zi 参与单字校准；全量基础表仅作联想增强")
           print(f"- 搜狗网络流行新词：{'已合并（补缺不抢常用词首位）' if m['sogou_included'] else '本次未合并（上游下载校验失败已自动降级跳过）'}")
           print(
               f"- 合包净新增 {s['addedNewWords']:,} 条（防劫持护栏约束 {s.get('newWordsGuarded', 0):,} 条，单字三源校准 {s.get('singleCharSyllablesReordered', 0)} 个音节，"
