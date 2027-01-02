@@ -1661,137 +1661,6 @@
       }
     }
 
-    // Conjunction compounds (systemic): spoken Chinese freely coordinates
-    // category nouns with 和 (生僻词和字, 单词和字, 汉字和词), but no
-    // upstream corpus lists these as whole entries, so whole-sentence
-    // decoding assembles them as noun + 和 + 字 and loses to high-frequency
-    // noun compounds sharing the tail syllables (he zi: 盒子/合资). The
-    // conjunction single char already scores near the top (和 -1041) and
-    // GSEG has no edge for either path, so neither function-word boosting
-    // nor the grammar segment can fix this class. Instead, generate the
-    // coordinated form as a real entry for every eligible category noun
-    // (merged inputs + base pack), plus a strong prefix -> 和X association
-    // edge so committing the noun surfaces the continuation first. The
-    // pattern is morphological, not per-word: future upstream nouns are
-    // covered automatically. Compounds live on exact 4-6 syllable nodes,
-    // so they only surface when that exact sequence is typed.
-    const conjunctionAssocEdges = [];
-    let conjunctionCompoundsGenerated = 0;
-    const conjOpt =
-      options && options.conjunctionCompounds ? options.conjunctionCompounds : null;
-    if (conjOpt && Array.isArray(conjOpt.pairs) && conjOpt.pairs.length > 0) {
-      const compoundScoreQ8 = Number.isFinite(conjOpt.compoundScoreQ8)
-        ? Math.round(conjOpt.compoundScoreQ8)
-        : -2250;
-      const conjAssocScore = Number.isFinite(conjOpt.assocScore)
-        ? Math.max(120, Math.min(3200, Math.round(conjOpt.assocScore)))
-        : 3000;
-      const conjMinWeight = Number.isFinite(conjOpt.minWeight) ? conjOpt.minWeight : 100;
-      const conjMinScoreQ8 = Number.isFinite(conjOpt.minScoreQ8)
-        ? Math.round(conjOpt.minScoreQ8)
-        : -3000;
-      const conjBaseMinScoreQ8 = Number.isFinite(conjOpt.baseMinScoreQ8)
-        ? Math.round(conjOpt.baseMinScoreQ8)
-        : -3300;
-      const heSid = info.sylToId.get("he");
-      const cjkOnlyRe = /^[\u3400-\u4DBF\u4E00-\u9FFF]+$/;
-      const suffixRules = [];
-      for (const pair of conjOpt.pairs) {
-        if (!pair) continue;
-        const aSid = info.sylToId.get(pair.aSyl);
-        const bSid = info.sylToId.get(pair.bSyl);
-        if (!pair.a || !pair.b || !aSid || !bSid) continue;
-        suffixRules.push({ suffix: pair.a, suffixSid: aSid, other: pair.b, otherSid: bSid });
-        suffixRules.push({ suffix: pair.b, suffixSid: bSid, other: pair.a, otherSid: aSid });
-      }
-      const seenAssocEdge = new Set();
-      const addConjunctionCompound = (surface, sylIds) => {
-        const chars = Array.from(surface);
-        if (chars.length < 2 || chars.length > 4) return;
-        if (sylIds.length !== chars.length) return;
-        if (!cjkOnlyRe.test(surface) || surface.includes("和")) return;
-        if ("与及或".includes(chars[0])) return;
-        const rule = suffixRules.find(
-          (r) => chars[chars.length - 1] === r.suffix && sylIds[sylIds.length - 1] === r.suffixSid
-        );
-        if (!rule || !heSid) return;
-        const compoundSurface = surface + "和" + rule.other;
-        const compoundSylIds = [...sylIds, heSid, rule.otherSid];
-        const key = compoundSurface + "\x00" + compoundSylIds.join(",");
-        const prev = dedupCn.get(key);
-        if (!prev) {
-          dedupCn.set(key, {
-            surface: compoundSurface,
-            sylIds: compoundSylIds,
-            acronym: compoundSylIds.map((sid) => info.idToSyl[sid][0]).join(""),
-            scoreQ8: compoundScoreQ8,
-            // Low assoc weight: split-generated edges from the compound
-            // itself (score ~640) stay behind curated associations and do
-            // not top fragment-prefix lists; the explicit pattern edge
-            // below carries the intended strength.
-            weight: 100,
-            allowBeatBaseTop: false,
-            allowBoostExisting: true,
-          });
-          conjunctionCompoundsGenerated++;
-        } else if (compoundScoreQ8 > prev.scoreQ8) {
-          prev.scoreQ8 = compoundScoreQ8;
-          prev.allowBoostExisting = true;
-          conjunctionCompoundsGenerated++;
-        }
-        const edgeKey = surface + "\x00" + "和" + rule.other;
-        if (!seenAssocEdge.has(edgeKey)) {
-          seenAssocEdge.add(edgeKey);
-          conjunctionAssocEdges.push({
-            prefix: surface,
-            continuation: "和" + rule.other,
-            score: conjAssocScore,
-          });
-        }
-      };
-      // Eligible nouns from merged inputs. Weight threshold (not score)
-      // because flat-weight sources are score-capped into the deep tail
-      // (e.g. 生僻词 from rime-ice ext at fixed -3550/low-tail -4200)
-      // while still being real category nouns.
-      for (const entry of Array.from(dedupCn.values())) {
-        if (entry.weight >= conjMinWeight || entry.scoreQ8 >= conjMinScoreQ8) {
-          addConjunctionCompound(entry.surface, entry.sylIds);
-        }
-      }
-      // Eligible nouns that only exist in the base pack: DFS the base
-      // trie to depth 4 collecting syllable paths.
-      const stack = [[0, []]];
-      while (stack.length > 0) {
-        const [nodeId, sylIds] = stack.pop();
-        const nBase = oldNodeOff + nodeId * 16;
-        if (sylIds.length >= 2) {
-          const wCount = baseView.getUint16(nBase + 6, true);
-          const firstWord = baseView.getUint32(nBase + 8, true);
-          for (let i = 0; i < wCount; i++) {
-            const wBase = oldWordOff + (firstWord + i) * 8;
-            const score = baseView.getInt16(wBase + 6, true);
-            if (score < conjBaseMinScoreQ8) continue;
-            const sOff = baseView.getUint32(wBase, true);
-            const sLen = baseView.getUint16(wBase + 4, true);
-            const surface = utf8Decoder.decode(
-              baseUint8.subarray(oldPoolOff + sOff, oldPoolOff + sOff + sLen)
-            );
-            addConjunctionCompound(surface, sylIds);
-          }
-        }
-        if (sylIds.length < 4) {
-          const firstEdge = baseView.getUint32(nBase, true);
-          const eCount = baseView.getUint16(nBase + 4, true);
-          for (let i = 0; i < eCount; i++) {
-            const eBase = oldEdgeOff + (firstEdge + i) * 8;
-            const sid = baseView.getUint16(eBase, true);
-            const target = baseView.getUint32(eBase + 4, true);
-            stack.push([target, [...sylIds, sid]]);
-          }
-        }
-      }
-    }
-
     const protectBaseExisting = !!(options && options.protectBaseExisting);
     const guardBaseTopWords = !!(options && options.guardBaseTopWords);
     const baseTopGuardThreshold =
@@ -2428,7 +2297,7 @@
       // Optional association-only edges (e.g. conversational bigrams from
       // the repository data files). These never enter the pinyin trie or
       // jianpin index; they only add prefix -> continuation rows.
-      for (const edge of [...assocEdges, ...conjunctionAssocEdges]) {
+      for (const edge of assocEdges) {
         if (!edge) continue;
         const pref = edge.prefix;
         const cont = edge.continuation;
@@ -2802,8 +2671,6 @@
         orderPreservedAdjusted,
         newWordsGuarded,
         singleCharSyllablesReordered,
-        conjunctionCompounds: conjunctionCompoundsGenerated,
-        conjunctionAssocEdges: conjunctionAssocEdges.length,
         scoreOverridesApplied,
         scoreOverridesMissed,
         englishBoostApplied,
