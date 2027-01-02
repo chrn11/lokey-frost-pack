@@ -205,6 +205,7 @@ node --max-old-space-size=4096 "${REPO_ROOT}/scripts/merge_studio_pack.mjs" \
   --assoc-only "${WORK_DIR}/rime-ice/cn_dicts/tencent.dict.yaml:350" \
   --common-chars "${WORK_DIR}/rime-ice/cn_dicts/8105.dict.yaml" \
   --wanxiang-zi "${WORK_DIR}/rime-wanxiang/dicts/zi.dict.yaml" \
+  --wanxiang-jichu "${WORK_DIR}/rime-wanxiang/dicts/jichu.dict.yaml" \
   "${WORK_DIR}/base.lokeypack" \
   "${OUT_PACK}" \
   "${STATS_OUT}" \

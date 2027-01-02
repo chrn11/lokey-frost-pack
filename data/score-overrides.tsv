@@ -44,25 +44,14 @@
 哥	ge	-2050
 # xiang：相 204 万与想/像/向同档，底座低了约 600 分
 相	xiang	-2150
-# 高频日常双字词底座倒挂校准（雾凇 + 万象双语料一致 ≥3x 支持）
-执法	zhi fa	-2450
-依法	yi fa	-2420
-精品	jing pin	-2380
+# 高频日常双字词底座倒挂校准（其余 11+110 余条已由 twoCharFusion 双语料一致槽位校准系统性接管，此处仅保留未达高纯度门槛的少数边界项）
 立法	li fa	-2400
-好事	hao shi	-2420
-得意	de yi	-2280
-振兴	zhen xing	-2420
 相遇	xiang yu	-2280
 协同	xie tong	-2450
 流产	liu chan	-2520
 降温	jiang wen	-2480
 立案	li an	-2550
-报废	bao fei	-2320
-加急	jia ji	-2520
 理会	li hui	-2620
-城建	cheng jian	-2620
-学说	xue shuo	-2380
-办的	ban de	-2280
 想的	xiang de	-2550
 # 底座过度降权（-3637）导致整句剪枝不出的词：保持低权、不压过正常同音词，仅拉回正常可见区间
 # （妓女保持底座 -3637 不动，满足 verify_lokeypack.py 强制校验）

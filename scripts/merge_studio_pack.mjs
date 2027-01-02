@@ -23,6 +23,7 @@ const argv = process.argv.slice(2);
 const assocOnlySpecs = [];
 let commonCharsPath = null;
 let wanxiangZiPath = null;
+let wanxiangJichuPath = null;
 const positional = [];
 for (let i = 0; i < argv.length; i++) {
   const arg = argv[i];
@@ -36,6 +37,12 @@ for (let i = 0; i < argv.length; i++) {
     wanxiangZiPath = argv[++i] || null;
     if (!wanxiangZiPath) {
       console.error("invalid --wanxiang-zi: expected a Rime dict path");
+      process.exit(2);
+    }
+  } else if (arg === "--wanxiang-jichu") {
+    wanxiangJichuPath = argv[++i] || null;
+    if (!wanxiangJichuPath) {
+      console.error("invalid --wanxiang-jichu: expected a Rime dict path");
       process.exit(2);
     }
   } else if (arg === "--assoc-only") {
@@ -55,7 +62,7 @@ for (let i = 0; i < argv.length; i++) {
 const [basePath, outPath, statsPath, ...inputs] = positional;
 if (!basePath || !outPath || !statsPath || inputs.length === 0) {
   console.error(
-    "usage: merge_studio_pack.mjs [--assoc-only <file>:<scoreCap> ...] [--common-chars <8105.dict.yaml>] [--wanxiang-zi <zi.dict.yaml>] <base> <out> <stats.json> <input...>"
+    "usage: merge_studio_pack.mjs [--assoc-only <file>:<scoreCap> ...] [--common-chars <8105.dict.yaml>] [--wanxiang-zi <zi.dict.yaml>] [--wanxiang-jichu <jichu.dict.yaml>] <base> <out> <stats.json> <input...>"
   );
   process.exit(2);
 }
@@ -139,6 +146,45 @@ function loadSingleCharFreqMap(file, sumToneVariants) {
   for (const w of map.values()) sum += w;
   console.log(`Single-char freq ${path.basename(file)}: readings=${map.size} sum=${sum}`);
   return { map, sum };
+}
+
+// Load two-character reading & surface-max frequencies from one or more Rime
+// dicts for slot-preserving two-char consensus calibration. Including proper-
+// noun tables (diming/mingren/yiren) alongside jichu prevents famous names
+// (e.g. 姚明/科比/王菲) from appearing zero-weight in the denominator.
+function loadTwoCharFreqMaps(files, label) {
+  const byReading = new Map();
+  const byWord = new Map();
+  let loaded = 0;
+  for (const file of files) {
+    if (!file || !fs.existsSync(file)) continue;
+    loaded++;
+    let body = false;
+    for (const raw of fs.readFileSync(file, "utf-8").split(/\r?\n/)) {
+      if (!body) {
+        if (raw.trim() === "...") body = true;
+        continue;
+      }
+      if (!raw || raw.startsWith("#")) continue;
+      const parts = raw.split("\t");
+      if (parts.length < 3) continue;
+      const surface = parts[0].trim();
+      if (Array.from(surface).length !== 2) continue;
+      const weight = Number(parts[2].trim());
+      if (!Number.isFinite(weight) || weight <= 0) continue;
+      const tokens = parts[1].trim().split(/\s+/);
+      if (tokens.length !== 2) continue;
+      const s1 = Repacker.normalizeSingleSyllable(tokens[0]);
+      const s2 = Repacker.normalizeSingleSyllable(tokens[1]);
+      if (!s1 || !s2) continue;
+      const rk = surface + "\x00" + s1 + " " + s2;
+      if (weight > (byReading.get(rk) || 0)) byReading.set(rk, weight);
+      if (weight > (byWord.get(surface) || 0)) byWord.set(surface, weight);
+    }
+  }
+  if (loaded === 0) return null;
+  console.log(`Two-char freq ${label}: files=${loaded} readings=${byReading.size} words=${byWord.size}`);
+  return { byReading, byWord };
 }
 
 // Conversational association edges shipped in the repository data files.
@@ -417,6 +463,26 @@ async function main() {
         }
       : null;
 
+  const iceBaseInput = inputs.find((p) => path.basename(p).toLowerCase() === "base.dict.yaml");
+  const wxProperInputs = inputs.filter((p) =>
+    ["diming.dict.yaml", "mingren.dict.yaml", "yiren.dict.yaml"].includes(
+      path.basename(p).toLowerCase()
+    )
+  );
+  const iceTwoChar = iceBaseInput ? loadTwoCharFreqMaps([iceBaseInput], "rime-ice") : null;
+  const wxTwoChar = wanxiangJichuPath
+    ? loadTwoCharFreqMaps([wanxiangJichuPath, ...wxProperInputs], "wanxiang")
+    : null;
+  const twoCharFusion =
+    iceTwoChar && wxTwoChar
+      ? {
+          ice2: iceTwoChar.byReading,
+          iceAny: iceTwoChar.byWord,
+          wx2: wxTwoChar.byReading,
+          wxAny: wxTwoChar.byWord,
+        }
+      : null;
+
   const built = await Repacker.repackLokeypack(base, sources, {
     // Use balanced preset (zero +260 offset) with per-source normalization,
     // base-existing score protection, and new-word Top-1 guardrails so the
@@ -434,6 +500,7 @@ async function main() {
     rareSingleCharDemotion: !!commonChars,
     preserveBaseWordOrder: true,
     singleCharFusion,
+    twoCharFusion,
     scoreOverrides: loadScoreOverrides(),
     englishBoost: loadEnglishBoost(),
   });
@@ -441,6 +508,7 @@ async function main() {
   console.log(`Base-order preserved adjustments: ${built.stats.orderPreservedAdjusted}`);
   console.log(`New words guarded below base Top-1: ${built.stats.newWordsGuarded}`);
   console.log(`Single-char syllables reordered (3-source fusion): ${built.stats.singleCharSyllablesReordered}`);
+  console.log(`Two-char syllables reordered (2-corpus consensus): ${built.stats.twoCharSyllablesReordered}`);
   console.log(
     `Score overrides applied: ${built.stats.scoreOverridesApplied}` +
       (built.stats.scoreOverridesMissed.length

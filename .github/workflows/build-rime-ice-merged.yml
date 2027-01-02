@@ -130,7 +130,7 @@ jobs:
           print(f"- 搜狗网络流行新词：{'已合并（补缺不抢常用词首位）' if m['sogou_included'] else '本次未合并（本地覆盖跳过）'}")
           print(
               f"- 合包净新增 {s['addedNewWords']:,} 条（防劫持护栏约束 {s.get('newWordsGuarded', 0):,} 条，单字三源校准 {s.get('singleCharSyllablesReordered', 0)} 个音节，"
-              f"生僻单字降权 {s['demotedRareSingleChars']:,} 条，虚词/常用词校准 {s['scoreOverridesApplied']} 条，英文提权 {s['englishBoostApplied']} 条）"
+              f"双字多源校准 {s.get('twoCharSyllablesReordered', 0)} 个音节，生僻单字降权 {s['demotedRareSingleChars']:,} 条，虚词/常用词校准 {s['scoreOverridesApplied']} 条，英文提权 {s['englishBoostApplied']} 条）"
           )
           print(f"- 中文词条：{s['finalWords']:,} · 简拼索引：{s['finalJianpin']:,} · 英文/混输：{s['finalEnglish']:,} · 联想：{s['assocCount']:,}")
           print(f"- 文件大小：{s['byteLength']:,} bytes（{s['byteLength']/1048576:.2f} MB）")

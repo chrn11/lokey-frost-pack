@@ -1743,7 +1743,7 @@
             }
           }
           const guardThreshold =
-            entry.sylIds.length >= 4 ? baseTopGuardLongThreshold : baseTopGuardThreshold;
+            entry.sylIds.length >= 3 ? baseTopGuardLongThreshold : baseTopGuardThreshold;
           if (baseTopScore !== null && baseTopScore >= guardThreshold) {
             const guarded = Math.max(-15000, baseTopScore - baseTopGuardMargin);
             if (finalScore > guarded) {
@@ -1890,6 +1890,137 @@
       }
     }
 
+    const jianpinOverrideScores = new Map(); // acronym + "\x00" + surface -> score
+
+    // Slot-preserving two-character consensus calibration: fixes base-pack
+    // niche-corpus inversions (e.g. 竞品>精品, 耗时>好事, 回撤>回车, 肩袖>检修)
+    // when BOTH external modern corpora (rime-ice base + Wanxiang) strongly
+    // agree (ice >= 4.0x, wx >= 3.6x, product >= 17.5x) using polyphone- and
+    // proper-noun-safe denominators. Only rotates base-pack score slots so
+    // Viterbi scale is untouched and demoted sensitive words (-3637) are never lifted.
+    const twoCharFusion = options && options.twoCharFusion ? options.twoCharFusion : null;
+    let twoCharSyllablesReordered = 0;
+    if (
+      twoCharFusion &&
+      twoCharFusion.ice2 &&
+      twoCharFusion.iceAny &&
+      twoCharFusion.wx2 &&
+      twoCharFusion.wxAny
+    ) {
+      const { ice2, iceAny, wx2, wxAny } = twoCharFusion;
+      const getChildEdges = (vNodeId) => {
+        const d = dirtyEdges.get(vNodeId);
+        if (d) return Array.from(d.entries());
+        if (vNodeId >= oldNodeCount) return [];
+        const nBase = oldNodeOff + vNodeId * 16;
+        const firstEdge = baseView.getUint32(nBase, true);
+        const eCount = baseView.getUint16(nBase + 4, true);
+        const outEdges = [];
+        for (let i = 0; i < eCount; i++) {
+          const eBase = oldEdgeOff + (firstEdge + i) * 8;
+          outEdges.push([baseView.getUint16(eBase, true), baseView.getUint32(eBase + 4, true)]);
+        }
+        return outEdges;
+      };
+      const decodeWordSurface = (w) =>
+        w.bytes
+          ? utf8Decoder.decode(w.bytes)
+          : utf8Decoder.decode(baseUint8.subarray(oldPoolOff + w.sOff, oldPoolOff + w.sOff + w.sLen));
+
+      for (const [sid1, node1] of getChildEdges(0)) {
+        const syl1 = info.idToSyl[sid1];
+        if (!syl1) continue;
+        for (const [sid2, node2] of getChildEdges(node1)) {
+          if (node2 >= oldNodeCount) continue; // base-pack nodes only
+          const syl2 = info.idToSyl[sid2];
+          if (!syl2) continue;
+          // Peek base word count quickly before materializing dirtyWords
+          const existingList = dirtyWords.get(node2);
+          if (!existingList) {
+            const wCnt = baseView.getUint16(oldNodeOff + node2 * 16 + 6, true);
+            if (wCnt < 2) continue;
+          } else if (existingList.length < 2) {
+            continue;
+          }
+          // Read base items without dirtying unmodified nodes unless we actually swap
+          const rawItems = [];
+          if (existingList) {
+            for (const item of existingList) {
+              if (item.baseScore === null || item.baseScore === undefined || item.rareDemoted) continue;
+              const surf = decodeWordSurface(item);
+              if (Array.from(surf).length !== 2) continue;
+              rawItems.push({ surf, score: item.score, baseRank: item.baseRank });
+            }
+          } else {
+            const nBase = oldNodeOff + node2 * 16;
+            const wCnt = baseView.getUint16(nBase + 6, true);
+            const firstWord = baseView.getUint32(nBase + 8, true);
+            for (let i = 0; i < wCnt; i++) {
+              const wOff = oldWordOff + (firstWord + i) * 8;
+              const sOff = baseView.getUint32(wOff, true);
+              const sLen = baseView.getUint16(wOff + 4, true);
+              const sc = baseView.getInt16(wOff + 6, true);
+              const surf = utf8Decoder.decode(baseUint8.subarray(oldPoolOff + sOff, oldPoolOff + sOff + sLen));
+              if (Array.from(surf).length !== 2) continue;
+              rawItems.push({ surf, score: sc, baseRank: i });
+            }
+          }
+          if (rawItems.length < 2) continue;
+          rawItems.sort((a, b) => b.score - a.score || a.baseRank - b.baseRank);
+          const topA = rawItems[0];
+          if (topA.score < -3000 || topA.score > -2300) continue;
+          const ia = iceAny.get(topA.surf) || 0;
+          const wa = wxAny.get(topA.surf) || 0;
+          if (ia === 0 && wa === 0) continue;
+
+          const sylKey = syl1 + " " + syl2;
+          let bestIdx = -1;
+          let bestGain = -1;
+          for (let i = 1; i < rawItems.length; i++) {
+            const cand = rawItems[i];
+            if (cand.score < -3200) continue;
+            if (topA.score - cand.score > 420) continue;
+            const ck = cand.surf + "\x00" + sylKey;
+            const ib = ice2.get(ck) || 0;
+            const wb = wx2.get(ck) || 0;
+            if (ib < 2000 || wb < 1000) continue;
+            const ri = ib / Math.max(1, ia);
+            const rw = wb / Math.max(1, wa);
+            if (ri >= 4.0 && rw >= 3.6 && ri * rw >= 17.5) {
+              const gain = Math.log10(ri) + Math.log10(rw);
+              if (gain > bestGain) {
+                bestGain = gain;
+                bestIdx = i;
+              }
+            }
+          }
+          if (bestIdx <= 0) continue;
+
+          // Materialize node and rotate base score slots [0..bestIdx]
+          const list = ensureMutableWords(node2);
+          const baseTwo = [];
+          for (const item of list) {
+            if (item.baseScore === null || item.baseScore === undefined || item.rareDemoted) continue;
+            const surf = decodeWordSurface(item);
+            if (Array.from(surf).length !== 2) continue;
+            baseTwo.push({ item, surf });
+          }
+          baseTwo.sort((a, b) => b.item.score - a.item.score || a.item.baseRank - b.item.baseRank);
+          if (bestIdx >= baseTwo.length) continue;
+          const slots = baseTwo.slice(0, bestIdx + 1).map((x) => x.item.score);
+          const rotated = [baseTwo[bestIdx], ...baseTwo.slice(0, bestIdx)];
+          const acronym = syl1[0] + syl2[0];
+          const codeBE = packCodeBE(acronym);
+          if (!newJianpinByKey.has(codeBE)) newJianpinByKey.set(codeBE, []);
+          for (let i = 0; i < rotated.length; i++) {
+            rotated[i].item.score = slots[i];
+            jianpinOverrideScores.set(acronym + "\x00" + rotated[i].surf, slots[i]);
+          }
+          twoCharSyllablesReordered++;
+        }
+      }
+    }
+
     // Score overrides: owner-maintained calibration for high-frequency
     // function words whose base-pack order fights modern spoken usage
     // (or the owner's reported habits). Applied after rare-single
@@ -1901,7 +2032,6 @@
       : [];
     let scoreOverridesApplied = 0;
     const scoreOverridesMissed = [];
-    const jianpinOverrideScores = new Map(); // acronym + "\x00" + surface -> score
     if (scoreOverrides.length > 0) {
       const lookupChild = (nodeId, sid) => {
         const m = dirtyEdges.get(nodeId);
@@ -2696,6 +2826,7 @@
         orderPreservedAdjusted,
         newWordsGuarded,
         singleCharSyllablesReordered,
+        twoCharSyllablesReordered,
         scoreOverridesApplied,
         scoreOverridesMissed,
         englishBoostApplied,

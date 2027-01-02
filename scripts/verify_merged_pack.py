@@ -362,7 +362,7 @@ def main() -> int:
         (("han", "han"), "韩寒"),
         (("mian", "di"), "面的"),
         (("de", "jia"), "德甲"),
-        (("zhang", "yu"), "张宇"),
+        (("zhang", "yu"), "章鱼"),
         (("ye", "lu"), "耶鲁"),
         (("dou", "di"), "兜底"),
         (("you", "shang"), "友商"),
@@ -503,9 +503,13 @@ def main() -> int:
             f"4-letter jianpin '{jp_code}' Top-1 hijacked: expected '{expected_top}', got {jp_hits[:4]}",
         )
 
-    # 4-char exact-syllable guardrail (baseTopGuardLongThreshold=-3600):
-    # GSEG4 new entries must not overtake established base 4-char Top-1 words.
+    # 3+ char exact-syllable guardrail (baseTopGuardLongThreshold=-3600):
+    # New entries (Sogou/GSEG4/ext) must not overtake established base Top-1 words.
     for syls, expected_top in [
+        (("ya", "po", "li"), "压迫力"),
+        (("ni", "shi", "you"), "你室友"),
+        (("zi", "you", "shi"), "自由式"),
+        (("dong", "jing", "shi"), "东京市"),
         (("pei", "dai", "kou", "zhao"), "佩戴口罩"),
         (("mai", "dian", "ying", "piao"), "买电影票"),
         (("yi", "kuai", "ji", "rou"), "一块肌肉"),
@@ -513,7 +517,42 @@ def main() -> int:
         hits = lookup_trie(syls)
         check(
             bool(hits) and hits[0][0] == expected_top,
-            f"4-char Top-1 hijacked under {syls}: expected '{expected_top}', got {hits[:4]}",
+            f"3+/4-char Top-1 hijacked under {syls}: expected '{expected_top}', got {hits[:4]}",
+        )
+
+    # Systemic two-char consensus calibration (twoCharFusion):
+    # Covers both the 11 former hand-written overrides (now removed from
+    # score-overrides.tsv) and newly auto-fixed niche-corpus inversions.
+    for syls, expected_top in [
+        (("zhi", "fa"), "执法"),
+        (("yi", "fa"), "依法"),
+        (("jing", "pin"), "精品"),
+        (("hao", "shi"), "好事"),
+        (("de", "yi"), "得意"),
+        (("zhen", "xing"), "振兴"),
+        (("bao", "fei"), "报废"),
+        (("jia", "ji"), "加急"),
+        (("cheng", "jian"), "城建"),
+        (("xue", "shuo"), "学说"),
+        (("ban", "de"), "办的"),
+        (("hui", "che"), "回车"),
+        (("shi", "xiang"), "事项"),
+        (("hou", "yao"), "后腰"),
+        (("jian", "xiu"), "检修"),
+        (("qing", "jian"), "请见"),
+        (("yang", "mei"), "杨梅"),
+        (("zhang", "yu"), "章鱼"),
+        (("ni", "le"), "腻了"),
+    ]:
+        hits = lookup_trie(syls)
+        check(
+            bool(hits) and hits[0][0] == expected_top,
+            f"twoCharFusion failed under {syls}: expected '{expected_top}', got {hits[:4]}",
+        )
+    if args.stats is not None:
+        check(
+            stats.get("twoCharSyllablesReordered", 0) >= 100,
+            f"twoCharSyllablesReordered unexpectedly low: {stats.get('twoCharSyllablesReordered')}",
         )
 
     # 6. English boosts
