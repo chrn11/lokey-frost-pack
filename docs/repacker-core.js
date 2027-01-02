@@ -1525,9 +1525,12 @@
             ? utf8Decoder.decode(item.bytes)
             : utf8Decoder.decode(baseUint8.subarray(oldPoolOff + item.sOff, oldPoolOff + item.sOff + item.sLen));
           const cap = rareSingleCharScoreCap(surface);
-          if (cap !== null && item.score > cap) {
-            item.score = cap;
-            demotedRareSingleChars++;
+          if (cap !== null) {
+            item.rareDemoted = true;
+            if (item.score > cap) {
+              item.score = cap;
+              demotedRareSingleChars++;
+            }
           }
         }
       }
@@ -1543,6 +1546,22 @@
     for (let sIdx = 0; sIdx < (parsedSources || []).length; sIdx++) {
       const src = parsedSources[sIdx];
       if (!src || !Array.isArray(src.entries)) continue;
+      const srcOpts = src.scoreOptions || null;
+      const weightScale =
+        srcOpts && Number.isFinite(srcOpts.weightScale) && srcOpts.weightScale > 0
+          ? srcOpts.weightScale
+          : 1;
+      const fixedScoreQ8 =
+        srcOpts && Number.isFinite(srcOpts.fixedScoreQ8) ? Math.round(srcOpts.fixedScoreQ8) : null;
+      const srcMinQ8 =
+        srcOpts && Number.isFinite(srcOpts.minScoreQ8) ? Math.round(srcOpts.minScoreQ8) : null;
+      const srcMaxQ8 =
+        srcOpts && Number.isFinite(srcOpts.maxScoreQ8) ? Math.round(srcOpts.maxScoreQ8) : null;
+      const srcDefaultQ8 =
+        srcOpts && Number.isFinite(srcOpts.defaultScoreQ8) ? Math.round(srcOpts.defaultScoreQ8) : null;
+      const allowBeatBaseTop = !!(srcOpts && srcOpts.allowBeatBaseTop);
+      const allowBoostExisting = !!(srcOpts && srcOpts.allowBoostExisting);
+
       for (let i = 0; i < src.entries.length; i++) {
         const item = src.entries[i];
         rawInputEntries++;
@@ -1567,26 +1586,51 @@
           acronym += item.syllables[k][0];
         }
         if (!valid) continue;
-        let scoreQ8 = calibrateScoreQ8(item.weight, item.hasExplicitWeight, presetName);
+        let scoreQ8;
+        if (fixedScoreQ8 !== null) {
+          scoreQ8 = fixedScoreQ8;
+        } else if (!item.hasExplicitWeight || !(item.weight > 0)) {
+          scoreQ8 = srcDefaultQ8 !== null ? srcDefaultQ8 : preset.defaultScoreQ8;
+        } else {
+          scoreQ8 = calibrateScoreQ8(item.weight * weightScale, true, presetName);
+        }
+        if (srcMinQ8 !== null && scoreQ8 < srcMinQ8) scoreQ8 = srcMinQ8;
+        if (srcMaxQ8 !== null && scoreQ8 > srcMaxQ8) scoreQ8 = srcMaxQ8;
         const rareCap = rareSingleCharScoreCap(item.surface);
         if (rareCap !== null && scoreQ8 > rareCap) scoreQ8 = rareCap;
+        const assocWeight = item.hasExplicitWeight && item.weight > 0 ? item.weight : 320;
         const key = item.surface + "\x00" + sylIds.join(",");
         const prev = dedupCn.get(key);
-        if (!prev || scoreQ8 > prev.scoreQ8) {
+        if (!prev) {
           dedupCn.set(key, {
             surface: item.surface,
             sylIds,
             acronym,
             scoreQ8,
-            weight: item.hasExplicitWeight && item.weight > 0 ? item.weight : 320,
+            weight: assocWeight,
+            allowBeatBaseTop,
+            allowBoostExisting,
           });
+        } else {
+          if (scoreQ8 > prev.scoreQ8) prev.scoreQ8 = scoreQ8;
+          if (assocWeight > prev.weight) prev.weight = assocWeight;
+          if (allowBeatBaseTop) prev.allowBeatBaseTop = true;
+          if (allowBoostExisting) prev.allowBoostExisting = true;
         }
       }
     }
 
+    const protectBaseExisting = !!(options && options.protectBaseExisting);
+    const guardBaseTopWords = !!(options && options.guardBaseTopWords);
+    const baseTopGuardThreshold =
+      options && Number.isFinite(options.baseTopGuardThreshold) ? options.baseTopGuardThreshold : -3200;
+    const baseTopGuardMargin =
+      options && Number.isFinite(options.baseTopGuardMargin) ? options.baseTopGuardMargin : 150;
+
     let addedNewWords = 0;
     let updatedExistingWords = 0;
     let unchangedExistingWords = 0;
+    let newWordsGuarded = 0;
     const newJianpinByKey = new Map(); // BigInt(codeBE) -> Array<{ sOff, sLen, score, bytes }>
 
     for (const entry of dedupCn.values()) {
@@ -1618,7 +1662,7 @@
       if (matchedExisting) {
         finalSOff = matchedExisting.sOff;
         finalSLen = matchedExisting.sLen;
-        if (entry.scoreQ8 > matchedExisting.score) {
+        if ((!protectBaseExisting || entry.allowBoostExisting) && entry.scoreQ8 > matchedExisting.score) {
           // Record the desired boosted score; the base-order pass below
           // may hold it back so it cannot leapfrog the word above it.
           matchedExisting.desiredScore = entry.scoreQ8;
@@ -1629,6 +1673,24 @@
           unchangedExistingWords++;
         }
       } else {
+        if (guardBaseTopWords && !entry.allowBeatBaseTop) {
+          let baseTopScore = null;
+          for (let i = 0; i < wordsList.length; i++) {
+            const w = wordsList[i];
+            if (w.baseScore !== null && w.baseScore !== undefined && !w.rareDemoted) {
+              if (baseTopScore === null || w.baseScore > baseTopScore) {
+                baseTopScore = w.baseScore;
+              }
+            }
+          }
+          if (baseTopScore !== null && baseTopScore >= baseTopGuardThreshold) {
+            const guarded = Math.max(-15000, baseTopScore - baseTopGuardMargin);
+            if (finalScore > guarded) {
+              finalScore = guarded;
+              newWordsGuarded++;
+            }
+          }
+        }
         const interned = internNewString(entry.surface);
         finalSOff = interned.sOff;
         finalSLen = interned.sLen;
@@ -1639,6 +1701,7 @@
           score: finalScore,
           baseScore: null,
           baseRank: -1,
+          isCustomPriority: entry.allowBeatBaseTop,
           bytes: refBytes,
         };
         wordsList.push(wordItem);
@@ -1682,6 +1745,7 @@
         let prevBaseScore = null;
         let prevFinalScore = null;
         for (const item of existing) {
+          if (item.rareDemoted) continue;
           const desired = item.desiredScore !== undefined ? item.desiredScore : item.score;
           let final = desired;
           if (prevFinalScore !== null) {
@@ -1694,6 +1758,73 @@
           prevBaseScore = item.baseScore;
           prevFinalScore = final;
         }
+      }
+    }
+
+    // Slot-preserving three-source single-character fusion: aligns depth-1
+    // common character ordering with modern spoken Chinese frequencies
+    // (Wanxiang zi + rime-ice 8105 + base pack) while keeping each syllable's
+    // exact base score slots intact for Viterbi / GSEG balance.
+    const singleCharFusion = options && options.singleCharFusion ? options.singleCharFusion : null;
+    let singleCharSyllablesReordered = 0;
+    if (singleCharFusion && (singleCharFusion.wxZi || singleCharFusion.ice8105)) {
+      const { wxZi, wxZiSum = 0, ice8105, ice8105Sum = 0 } = singleCharFusion;
+      const rootChildren = new Map();
+      const dRoot = dirtyEdges.get(0);
+      if (dRoot) {
+        for (const [sid, cid] of dRoot.entries()) rootChildren.set(sid, cid);
+      } else if (oldNodeCount > 0) {
+        const firstEdge = baseView.getUint32(oldNodeOff, true);
+        const eCount = baseView.getUint16(oldNodeOff + 4, true);
+        for (let i = 0; i < eCount; i++) {
+          const eBase = oldEdgeOff + (firstEdge + i) * 8;
+          rootChildren.set(baseView.getUint16(eBase, true), baseView.getUint32(eBase + 4, true));
+        }
+      }
+      for (const [sid, childNodeId] of rootChildren.entries()) {
+        const syl = info.idToSyl[sid];
+        if (!syl) continue;
+        const list = ensureMutableWords(childNodeId);
+        const commonItems = [];
+        for (const item of list) {
+          if (item.baseScore === null || item.baseScore === undefined || item.rareDemoted) continue;
+          if (item.sLen > 4) continue;
+          const surface = item.bytes
+            ? utf8Decoder.decode(item.bytes)
+            : utf8Decoder.decode(baseUint8.subarray(oldPoolOff + item.sOff, oldPoolOff + item.sOff + item.sLen));
+          const chars = Array.from(surface);
+          if (chars.length !== 1) continue;
+          if (commonChars && !commonChars.has(chars[0])) continue;
+          commonItems.push({ item, surface: chars[0] });
+        }
+        if (commonItems.length < 2) continue;
+        commonItems.sort((a, b) => b.item.score - a.item.score || a.item.baseRank - b.item.baseRank);
+        const slots = commonItems.map((x) => x.item.score);
+        const origOrder = commonItems.map((x) => x.surface);
+        for (const entry of commonItems) {
+          const pBase = entry.item.baseScore / 512.0;
+          let num = 0.30 * pBase;
+          let den = 0.30;
+          const k = entry.surface + "\x00" + syl;
+          const wWx = wxZi ? wxZi.get(k) || 0 : 0;
+          if (wWx > 0 && wxZiSum > 0) {
+            num += 0.45 * Math.log10(wWx / wxZiSum);
+            den += 0.45;
+          }
+          const wIce = ice8105 ? ice8105.get(k) || 0 : 0;
+          if (wIce > 0 && ice8105Sum > 0) {
+            num += 0.25 * Math.log10(wIce / ice8105Sum);
+            den += 0.25;
+          }
+          entry.blend = num / den;
+        }
+        commonItems.sort((a, b) => b.blend - a.blend || a.item.baseRank - b.item.baseRank);
+        let changed = false;
+        for (let i = 0; i < commonItems.length; i++) {
+          if (commonItems[i].surface !== origOrder[i]) changed = true;
+          commonItems[i].item.score = slots[i];
+        }
+        if (changed) singleCharSyllablesReordered++;
       }
     }
 
@@ -1781,7 +1912,35 @@
       const cap = depth === 1 ? 96 : 28;
       const dWords = dirtyWords.get(vNodeId);
       if (dWords) {
-        if (dWords.length > cap) dWords.length = cap;
+        if (dWords.length > cap) {
+          if (protectBaseExisting) {
+            // Preserve custom priority additions and existing base-pack words
+            // so long-tail external dicts never evict real base entries past cap.
+            const kept = [];
+            const extraNew = [];
+            for (let i = 0; i < dWords.length; i++) {
+              const w = dWords[i];
+              if (w.isCustomPriority || (w.baseScore !== null && w.baseScore !== undefined)) {
+                kept.push(w);
+              } else {
+                extraNew.push(w);
+              }
+            }
+            if (kept.length > cap) {
+              kept.length = cap;
+            } else {
+              const room = cap - kept.length;
+              for (let i = 0; i < room && i < extraNew.length; i++) {
+                kept.push(extraNew[i]);
+              }
+            }
+            kept.sort((a, b) => b.score - a.score);
+            dWords.length = 0;
+            for (let i = 0; i < kept.length; i++) dWords.push(kept[i]);
+          } else {
+            dWords.length = cap;
+          }
+        }
         totalWords += dWords.length;
         if (dWords.length > 0) best = dWords[0].score;
       } else if (vNodeId < oldNodeCount) {
@@ -1918,8 +2077,43 @@
     report(62, "正在生成联想索引…");
     let assocSectionBytes = null;
     let finalAssocCount = info.assocCount;
-    {
-      const assocMap = new Map(); // pref -> {kOff,kLen,conts:Map cont->{vOff,vLen,score}}
+    const assocOnlySources =
+      options && Array.isArray(options.assocOnlySources) ? options.assocOnlySources : [];
+    const assocEdges = options && Array.isArray(options.assocEdges) ? options.assocEdges : [];
+    const hasBaseWordAssoc = !!(options && options.baseWordAssociations);
+    if (
+      dedupCn.size === 0 &&
+      assocOnlySources.length === 0 &&
+      assocEdges.length === 0 &&
+      !hasBaseWordAssoc
+    ) {
+      assocSectionBytes =
+        info.assocCount > 0
+          ? baseUint8.subarray(info.assocOff, info.assocOff + info.assocCount * 16)
+          : new Uint8Array(0);
+    } else {
+      const hasSurrogate = (s) => {
+        for (let i = 0; i < s.length; i++) {
+          const c = s.charCodeAt(i);
+          if (c >= 0xd800 && c <= 0xdfff) return true;
+        }
+        return false;
+      };
+      const cpLength = (s) => (hasSurrogate(s) ? Array.from(s).length : s.length);
+      const compareUtf8Order = (a, b) => {
+        let i = 0;
+        let j = 0;
+        while (i < a.length && j < b.length) {
+          const ca = a.codePointAt(i);
+          const cb = b.codePointAt(j);
+          if (ca !== cb) return ca - cb;
+          i += ca > 0xffff ? 2 : 1;
+          j += cb > 0xffff ? 2 : 1;
+        }
+        return (a.length - i) - (b.length - j);
+      };
+
+      const assocMap = new Map(); // pref -> {kOff,kLen,baseCount,conts:Map cont->{vOff,vLen,score,fromBase}}
       for (let i = 0; i < info.assocCount; i++) {
         const aBase = info.assocOff + i * 16;
         const kOff = baseView.getUint32(aBase, true);
@@ -1931,11 +2125,16 @@
         const cont = utf8Decoder.decode(baseUint8.subarray(oldPoolOff + vOff, oldPoolOff + vOff + vLen));
         let rec = assocMap.get(pref);
         if (!rec) {
-          rec = { kOff, kLen, conts: new Map() };
+          rec = { kOff, kLen, baseCount: 0, conts: new Map() };
           assocMap.set(pref, rec);
         }
         const prevCont = rec.conts.get(cont);
-        if (!prevCont || sc > prevCont.score) rec.conts.set(cont, { vOff, vLen, score: sc });
+        if (!prevCont || sc > prevCont.score) {
+          rec.conts.set(cont, { vOff, vLen, score: sc, fromBase: true });
+        }
+      }
+      for (const rec of assocMap.values()) {
+        rec.baseCount = rec.conts.size;
       }
 
       const wordMaxW = new Map();
@@ -1946,43 +2145,51 @@
       }
       const prefixSet = new Set(assocMap.keys());
       const ranked = Array.from(wordMaxW.entries())
-        .filter(([txt]) => txt.length >= 1 && txt.length <= 3)
+        .filter(([txt]) => {
+          const n = cpLength(txt);
+          return n >= 1 && n <= 3;
+        })
         .sort((a, b) => b[1] - a[1]);
       // Steady association expansion: every known 1-3 char word may act
       // as an association prefix, not only the top 80k. The per-prefix
-      // cap below stays at 12, so this widens coverage without changing
-      // how many associations the keyboard is asked to show per prefix.
+      // cap below stays at 12 (or baseCount for curated 14-cap prefixes),
+      // so this widens coverage without inflating slots per prefix.
       for (let i = 0; i < ranked.length; i++) prefixSet.add(ranked[i][0]);
 
       const addAssocEdge = (pref, cont, sc) => {
         let rec = assocMap.get(pref);
         if (!rec) {
           const interned = internNewString(pref);
-          rec = { kOff: interned.sOff, kLen: interned.sLen, conts: new Map() };
+          rec = { kOff: interned.sOff, kLen: interned.sLen, baseCount: 0, conts: new Map() };
           assocMap.set(pref, rec);
         }
         const prevCont = rec.conts.get(cont);
         if (!prevCont) {
           const interned = internNewString(cont);
-          rec.conts.set(cont, { vOff: interned.sOff, vLen: interned.sLen, score: sc });
+          rec.conts.set(cont, { vOff: interned.sOff, vLen: interned.sLen, score: sc, fromBase: false });
         } else if (sc > prevCont.score) {
           prevCont.score = sc;
         }
       };
       const splitAssocSurface = (txt, weight, scoreCap, allowIdiomSplit) => {
-        const tlen = txt.length;
-        if (tlen < 2 || tlen > 6 || weight < 15) return;
+        if (weight < 15) return;
+        const useChars = hasSurrogate(txt);
+        const chars = useChars ? Array.from(txt) : null;
+        const tlen = useChars ? chars.length : txt.length;
+        if (tlen < 2 || tlen > 6) return;
         const rawScore = Math.max(10, Math.min(2200, Math.round(Math.log10(weight + 1) * 320)));
         const sc = scoreCap ? Math.min(rawScore, scoreCap) : rawScore;
         for (const k of [1, 2, 3]) {
           if (k >= tlen) continue;
-          const pref = txt.slice(0, k);
+          const pref = useChars ? chars.slice(0, k).join("") : txt.slice(0, k);
           const isIdiomSplit = allowIdiomSplit && tlen === 4 && k === 2 && weight >= 180;
           if (!prefixSet.has(pref) && !isIdiomSplit) continue;
-          const cont = txt.slice(k);
-          if (!cont || cont.length > 3 || cont === pref) continue;
-          if (pref.length === 1 && cont.length === 1 && weight < 45) continue;
-          if (cont.length >= 2) {
+          const contLen = tlen - k;
+          if (contLen < 1 || contLen > 3) continue;
+          const cont = useChars ? chars.slice(k).join("") : txt.slice(k);
+          if (!cont || cont === pref) continue;
+          if (k === 1 && contLen === 1 && weight < 45) continue;
+          if (contLen >= 2) {
             const cw = wordMaxW.get(cont);
             if (cw !== undefined && cw < 5) continue;
           }
@@ -1999,8 +2206,6 @@
       // prefix -> continuation edges with a capped score, but they never
       // enter the pinyin trie or jianpin index. The cap keeps these weak
       // edges behind existing associations; they mostly fill empty slots.
-      const assocOnlySources =
-        options && Array.isArray(options.assocOnlySources) ? options.assocOnlySources : [];
       const cjkOnly = /^[\u3400-\u4DBF\u4E00-\u9FFF]+$/;
       for (const source of assocOnlySources) {
         if (!source || !Array.isArray(source.entries)) continue;
@@ -2018,7 +2223,7 @@
       // surfaces recovers continuations for prefixes that only became
       // known after merging the extra lexicons. Candidate score is
       // mapped back to a pseudo-weight on a log scale.
-      if (options && options.baseWordAssociations) {
+      if (hasBaseWordAssoc) {
         const baseWordScore = new Map();
         for (let nodeId = 0; nodeId < info.nodeCount; nodeId++) {
           const nBase = info.nodeOff + nodeId * 16;
@@ -2051,29 +2256,30 @@
       // Optional association-only edges (e.g. conversational bigrams from
       // the repository data files). These never enter the pinyin trie or
       // jianpin index; they only add prefix -> continuation rows.
-      const assocEdges = options && Array.isArray(options.assocEdges) ? options.assocEdges : [];
       for (const edge of assocEdges) {
         if (!edge) continue;
         const pref = edge.prefix;
         const cont = edge.continuation;
         const score = Math.round(Number(edge.score));
         if (typeof pref !== "string" || typeof cont !== "string") continue;
-        if (pref.length < 1 || pref.length > 4) continue;
-        if (cont.length < 1 || cont.length > 4 || cont === pref) continue;
+        const prefLen = cpLength(pref);
+        const contLen = cpLength(cont);
+        if (prefLen < 1 || prefLen > 4) continue;
+        if (contLen < 1 || contLen > 4 || cont === pref) continue;
         if (!Number.isFinite(score) || score < 120) continue;
         if (edge.requireKnownPrefix && !prefixSet.has(pref)) continue;
         addAssocEdge(pref, cont, Math.min(3200, score));
       }
 
-      const sortedPrefs = Array.from(assocMap.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const sortedPrefs = Array.from(assocMap.keys()).sort(compareUtf8Order);
       const assocChunks = [];
       let totalAssoc = 0;
       for (const pref of sortedPrefs) {
         const rec = assocMap.get(pref);
         const isSpecial = "!:=~@$#".includes(pref[0]);
-        const cap = isSpecial ? 14 : 12;
+        const cap = Math.max(isSpecial ? 14 : 12, rec.baseCount || 0);
         let items = Array.from(rec.conts.values());
-        if (!isSpecial) items = items.filter((it) => it.score >= 120);
+        if (!isSpecial) items = items.filter((it) => it.fromBase || it.score >= 120);
         items.sort((a, b) => b.score - a.score);
         items = items.slice(0, cap);
         if (items.length === 0) continue;
@@ -2422,6 +2628,8 @@
         baseAssocCount: info.assocCount,
         demotedRareSingleChars,
         orderPreservedAdjusted,
+        newWordsGuarded,
+        singleCharSyllablesReordered,
         scoreOverridesApplied,
         scoreOverridesMissed,
         englishBoostApplied,

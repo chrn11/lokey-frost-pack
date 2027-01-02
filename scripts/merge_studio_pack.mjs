@@ -22,6 +22,7 @@ const Repacker = require(path.join(repoRoot, "docs", "repacker-core.js"));
 const argv = process.argv.slice(2);
 const assocOnlySpecs = [];
 let commonCharsPath = null;
+let wanxiangZiPath = null;
 const positional = [];
 for (let i = 0; i < argv.length; i++) {
   const arg = argv[i];
@@ -29,6 +30,12 @@ for (let i = 0; i < argv.length; i++) {
     commonCharsPath = argv[++i] || null;
     if (!commonCharsPath) {
       console.error("invalid --common-chars: expected a Rime dict path");
+      process.exit(2);
+    }
+  } else if (arg === "--wanxiang-zi") {
+    wanxiangZiPath = argv[++i] || null;
+    if (!wanxiangZiPath) {
+      console.error("invalid --wanxiang-zi: expected a Rime dict path");
       process.exit(2);
     }
   } else if (arg === "--assoc-only") {
@@ -48,7 +55,7 @@ for (let i = 0; i < argv.length; i++) {
 const [basePath, outPath, statsPath, ...inputs] = positional;
 if (!basePath || !outPath || !statsPath || inputs.length === 0) {
   console.error(
-    "usage: merge_studio_pack.mjs [--assoc-only <file>:<scoreCap> ...] [--common-chars <8105.dict.yaml>] <base> <out> <stats.json> <input...>"
+    "usage: merge_studio_pack.mjs [--assoc-only <file>:<scoreCap> ...] [--common-chars <8105.dict.yaml>] [--wanxiang-zi <zi.dict.yaml>] <base> <out> <stats.json> <input...>"
   );
   process.exit(2);
 }
@@ -99,6 +106,39 @@ function loadCommonChars(file) {
   }
   console.log(`Common chars: ${chars.size}`);
   return Array.from(chars).join("");
+}
+
+// Load single-character reading frequencies (e.g. Wanxiang zi.dict.yaml or
+// rime-ice 8105.dict.yaml) for slot-preserving modern single-char fusion.
+function loadSingleCharFreqMap(file, sumToneVariants) {
+  if (!file || !fs.existsSync(file)) return { map: null, sum: 0 };
+  const map = new Map();
+  let body = false;
+  for (const raw of fs.readFileSync(file, "utf-8").split(/\r?\n/)) {
+    if (!body) {
+      if (raw.trim() === "...") body = true;
+      continue;
+    }
+    if (!raw || raw.startsWith("#")) continue;
+    const parts = raw.split("\t");
+    if (parts.length < 3) continue;
+    const surface = parts[0].trim();
+    if (Array.from(surface).length !== 1) continue;
+    const sylToken = parts[1].trim().split(/\s+/)[0];
+    const syl = Repacker.normalizeSingleSyllable(sylToken);
+    const weight = Number(parts[2].trim());
+    if (!syl || !Number.isFinite(weight) || weight <= 0) continue;
+    const key = surface + "\x00" + syl;
+    if (sumToneVariants) {
+      map.set(key, (map.get(key) || 0) + weight);
+    } else if (weight > (map.get(key) || 0)) {
+      map.set(key, weight);
+    }
+  }
+  let sum = 0;
+  for (const w of map.values()) sum += w;
+  console.log(`Single-char freq ${path.basename(file)}: readings=${map.size} sum=${sum}`);
+  return { map, sum };
 }
 
 // Conversational association edges shipped in the repository data files.
@@ -228,65 +268,153 @@ async function main() {
       `Parsed ${name}: cn=${parsed.cnCount} en=${parsed.enCount} ` +
         `skipped=${parsed.skippedCount} in ${Date.now() - t}ms`
     );
-    // Sogou/QQ cell dicts carry no explicit weight, so their entries would
-    // all land on the preset default score. Give hot words a real weight
-    // (5000 -> score about -2125 under priority, near the -2020 cap) so
-    //流行词 rank near the front without beating top daily words.
-    if (lower.endsWith(".scel") || lower.endsWith(".qcel")) {
-      for (const e of parsed.entries) {
-        e.weight = 5000;
-        e.hasExplicitWeight = true;
-      }
-    }
-    // Wanxiang specialized tables use a small weight scale (mostly <1000);
-    // floor them at 1000 so place/person/artist names rank findably.
-    if (["diming.dict.yaml", "mingren.dict.yaml", "yiren.dict.yaml", "duoyin.dict.yaml"].includes(lower)) {
-      for (const e of parsed.entries) {
-        e.weight = Math.max(e.weight || 0, 1000);
-        e.hasExplicitWeight = true;
-      }
-    }
-    // Mirror build_lokeypack.py's sensitive-word demotion: otherwise the
-    // preset boosts e.g. 妓女 to the score cap and verify_lokeypack.py's
-    // demotion check fails. Weight 10 keeps score below -3400 even under
-    // the priority preset's +260 offset.
+    // Mirror build_lokeypack.py's sensitive-word demotion before per-source
+    // scoring: drop them from unweighted/fixed-score cell dicts and floor
+    // them to weight 1 elsewhere so they stay safely below -3400.
     const DEMOTED = new Set([
       "妓女", "嫖娼", "卖淫", "强奸", "轮奸", "色情", "做爱", "性交",
       "口交", "肛交", "鸡巴", "傻逼", "手淫", "自慰", "乱伦", "阳具",
       "狗屎", "畜生", "杂种", "草泥马",
     ]);
-    for (const e of parsed.entries) {
-      if (DEMOTED.has(e.surface)) {
-        e.weight = 10;
-        e.hasExplicitWeight = true;
+    const isFixedScoreSource =
+      lower.endsWith(".scel") ||
+      lower.endsWith(".qcel") ||
+      lower === "ext.dict.yaml" ||
+      lower === "others.dict.yaml";
+    if (isFixedScoreSource) {
+      parsed.entries = parsed.entries.filter((e) => !DEMOTED.has(e.surface));
+    } else {
+      for (const e of parsed.entries) {
+        if (DEMOTED.has(e.surface)) {
+          e.weight = 1;
+          e.hasExplicitWeight = true;
+        }
       }
+    }
+
+    // Align each external lexicon's weight scale to Lokey's NORM_Z (2.28e8)
+    // and assign an appropriate score ceiling by source role, so long-tail
+    // words, proper nouns, and hot-word dumps fill gaps without hijacking
+    // everyday base-pack candidates or distorting Viterbi sentence balance.
+    const NORM_Z = 2.28e8;
+    if (lower === "custom-words.dict.yaml") {
+      parsed.scoreOptions = {
+        maxScoreQ8: -2020,
+        allowBeatBaseTop: true,
+        allowBoostExisting: true,
+      };
+    } else if (lower.endsWith(".scel") || lower.endsWith(".qcel")) {
+      // Hot words without native weights: high enough to rank #1 on brand-new
+      // slang/brands, low enough (plus guardBaseTopWords) never to hijack
+      // everyday words already in the base pack.
+      parsed.scoreOptions = {
+        fixedScoreQ8: -2920,
+        allowBeatBaseTop: false,
+        allowBoostExisting: false,
+      };
+    } else if (lower === "ext.dict.yaml") {
+      // rime-ice ext carries ~339k flat weight=100 long-tail entries.
+      parsed.scoreOptions = {
+        fixedScoreQ8: -3550,
+        allowBeatBaseTop: false,
+        allowBoostExisting: false,
+      };
+    } else if (lower === "others.dict.yaml") {
+      // Variant/dialect/mispronunciation fallback readings.
+      parsed.scoreOptions = {
+        fixedScoreQ8: -3500,
+        allowBeatBaseTop: false,
+        allowBoostExisting: false,
+      };
+    } else if (["diming.dict.yaml", "mingren.dict.yaml", "yiren.dict.yaml", "duoyin.dict.yaml"].includes(lower)) {
+      // Preserve Wanxiang's native relative weights (famous entities stay
+      // findable up to -2950, obscure villages/minor names settle near -3850)
+      // instead of flooring all 129k proper nouns to weight=1000.
+      parsed.scoreOptions = {
+        weightScale: 0.5,
+        minScoreQ8: -3850,
+        maxScoreQ8: -2950,
+        defaultScoreQ8: -3550,
+        allowBeatBaseTop: false,
+        allowBoostExisting: false,
+      };
+    } else if (lower === "wanxiang-jichu-hi.dict.yaml") {
+      // Full Wanxiang jichu sum is ~9.60e8 (~4.21x NORM_Z).
+      parsed.scoreOptions = {
+        weightScale: NORM_Z / 9.6e8,
+        minScoreQ8: -3850,
+        maxScoreQ8: -2450,
+        defaultScoreQ8: -3300,
+        allowBeatBaseTop: false,
+        allowBoostExisting: false,
+      };
+    } else if (lower === "base.dict.yaml") {
+      // Normalize rime-ice base (~5.63e9 total weight, ~24.7x NORM_Z) back
+      // onto Lokey's NORM_Z probability scale so fragment words don't slam
+      // into the top score ceiling.
+      let totalW = 0;
+      for (const e of parsed.entries) {
+        if (e.hasExplicitWeight && e.weight > 0) totalW += e.weight;
+      }
+      const scale = totalW > NORM_Z ? NORM_Z / totalW : 1;
+      console.log(`Normalized ${name}: totalWeight=${totalW} weightScale=${scale.toFixed(5)}`);
+      parsed.scoreOptions = {
+        weightScale: scale,
+        minScoreQ8: -3850,
+        maxScoreQ8: -2450,
+        defaultScoreQ8: -3500,
+        allowBeatBaseTop: false,
+        allowBoostExisting: false,
+      };
+    } else {
+      parsed.scoreOptions = {
+        allowBeatBaseTop: false,
+        allowBoostExisting: false,
+      };
     }
     sources.push(parsed);
   }
 
   const tMerge = Date.now();
-  // Priority preset: raises the score cap (-2020) so high-frequency daily
-  // words from rime-ice base and Sogou hot words rank higher, while the
-  // cap still keeps them below the base pack's top everyday words.
   const assocEdges = [...loadConversationalAssocEdges(), ...loadCustomAssocEdges()];
   console.log(`Conversational + custom association edges: ${assocEdges.length}`);
   const assocOnlySources = assocOnlySpecs.map(loadAssocOnlySource);
   const commonChars = loadCommonChars(commonCharsPath);
+  const wxZiFreq = loadSingleCharFreqMap(wanxiangZiPath, true);
+  const ice8105Freq = loadSingleCharFreqMap(commonCharsPath, false);
+  const singleCharFusion =
+    wxZiFreq.map || ice8105Freq.map
+      ? {
+          wxZi: wxZiFreq.map,
+          wxZiSum: wxZiFreq.sum,
+          ice8105: ice8105Freq.map,
+          ice8105Sum: ice8105Freq.sum,
+        }
+      : null;
+
   const built = await Repacker.repackLokeypack(base, sources, {
-    preset: "priority",
+    // Use balanced preset (zero +260 offset) with per-source normalization,
+    // base-existing score protection, and new-word Top-1 guardrails so the
+    // merged lexicon matches big-tech IME daily-first ranking feel.
+    preset: "balanced",
+    protectBaseExisting: true,
+    guardBaseTopWords: true,
+    baseTopGuardThreshold: -3200,
+    baseTopGuardMargin: 150,
     assocEdges,
     assocOnlySources,
     baseWordAssociations: assocOnlySources.length > 0,
     commonChars,
     rareSingleCharDemotion: !!commonChars,
-    // Keep the base pack's homophone ordering: preset-cap boosting must
-    // not flatten a whole group to one tied score (wu bi -> 舞弊 first).
     preserveBaseWordOrder: true,
+    singleCharFusion,
     scoreOverrides: loadScoreOverrides(),
     englishBoost: loadEnglishBoost(),
   });
   console.log(`Demoted rare single chars: ${built.stats.demotedRareSingleChars}`);
   console.log(`Base-order preserved adjustments: ${built.stats.orderPreservedAdjusted}`);
+  console.log(`New words guarded below base Top-1: ${built.stats.newWordsGuarded}`);
+  console.log(`Single-char syllables reordered (3-source fusion): ${built.stats.singleCharSyllablesReordered}`);
   console.log(
     `Score overrides applied: ${built.stats.scoreOverridesApplied}` +
       (built.stats.scoreOverridesMissed.length
