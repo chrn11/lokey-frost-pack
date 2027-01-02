@@ -351,15 +351,20 @@ async function main() {
     } else if (lower === "gseg4-collocations.dict.yaml") {
       // GSEG-confirmed 4-char collocations from pinyin-bearing sources (wanxiang
       // jichu 400..999, rime-ice ext/others; flat-weight sources use weight 450).
-      // Normalized onto NORM_Z (~-3060..-3270): easily beats 2+2 Viterbi splits
-      // while staying safely below established base 4-char idioms.
+      // The extractor emits tiered weight floors by GSEG strength landing at
+      // roughly -2350/-2450/-2550: raw weights normalized to ~-3060..-3270
+      // lost whole-sentence decoding to 2+2 splits on device (一件美事).
+      // guardBaseTopWords still keeps them below established base idioms.
       parsed.scoreOptions = {
         weightScale: NORM_Z / 9.6e8,
         minScoreQ8: -3650,
-        maxScoreQ8: -2950,
+        maxScoreQ8: -2300,
         defaultScoreQ8: -3300,
         allowBeatBaseTop: false,
-        allowBoostExisting: false,
+        // Most mined phrases already exist in the base pack at low scores;
+        // without this the tiered floor only reaches newly added entries.
+        // preserveBaseWordOrder still holds each below the word above it.
+        allowBoostExisting: true,
       };
     } else if (lower === "base.dict.yaml") {
       // Normalize rime-ice base (~5.63e9 total weight, ~24.7x NORM_Z) back
