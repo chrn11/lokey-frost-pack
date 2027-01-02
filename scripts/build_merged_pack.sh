@@ -93,8 +93,6 @@ LOCAL_SHA="$(
     scripts/merge_studio_pack.mjs \
     scripts/extract_gseg_collocations.py \
     scripts/build_merged_pack.sh \
-    data/custom-words.dict.yaml \
-    data/custom-assoc.tsv \
     data/score-overrides.tsv \
     data/english-boost.tsv \
     data/conversational-bigrams.tsv \
@@ -197,7 +195,6 @@ INPUTS=(
   "${WORK_DIR}/rime-wanxiang/dicts/duoyin.dict.yaml"
   "${WORK_DIR}/wanxiang-jichu-hi.dict.yaml"
   "${WORK_DIR}/gseg4-collocations.dict.yaml"
-  "${REPO_ROOT}/data/custom-words.dict.yaml"
 )
 if [[ "${SOGOU_INCLUDED}" == "true" ]]; then
   INPUTS+=("${SOGOU_FILE}")

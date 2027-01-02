@@ -175,24 +175,6 @@ function loadConversationalAssocEdges() {
   return edges;
 }
 
-// Personal association edges maintained by the pack owner. These cover
-// phrases the user types often that no upstream corpus contains as a
-// whole (so word-splitting can never generate them).
-function loadCustomAssocEdges() {
-  const edges = [];
-  const customPath = path.join(repoRoot, "data", "custom-assoc.tsv");
-  if (!fs.existsSync(customPath)) return edges;
-  for (const raw of fs.readFileSync(customPath, "utf-8").split(/\r?\n/)) {
-    if (!raw || raw.startsWith("#")) continue;
-    const [prefix, continuation, scoreText] = raw.split("\t");
-    const score = Math.round(Number(scoreText));
-    if (!prefix || !continuation || !Number.isFinite(score) || score < 120) continue;
-    if (Array.from(prefix).length > 4 || Array.from(continuation).length > 4) continue;
-    edges.push({ prefix, continuation, score: Math.min(3200, score) });
-  }
-  return edges;
-}
-
 // Owner calibration overrides (data/score-overrides.tsv): forced scores
 // for high-frequency function words whose base order fights modern usage.
 function loadScoreOverrides() {
@@ -297,13 +279,7 @@ async function main() {
     // words, proper nouns, and hot-word dumps fill gaps without hijacking
     // everyday base-pack candidates or distorting Viterbi sentence balance.
     const NORM_Z = 2.28e8;
-    if (lower === "custom-words.dict.yaml") {
-      parsed.scoreOptions = {
-        maxScoreQ8: -2020,
-        allowBeatBaseTop: true,
-        allowBoostExisting: true,
-      };
-    } else if (lower.endsWith(".scel") || lower.endsWith(".qcel")) {
+    if (lower.endsWith(".scel") || lower.endsWith(".qcel")) {
       // Hot words without native weights: high enough to rank #1 on brand-new
       // slang/brands, low enough (plus guardBaseTopWords) never to hijack
       // everyday words already in the base pack.
@@ -425,8 +401,8 @@ async function main() {
   }
 
   const tMerge = Date.now();
-  const assocEdges = [...loadConversationalAssocEdges(), ...loadCustomAssocEdges()];
-  console.log(`Conversational + custom association edges: ${assocEdges.length}`);
+  const assocEdges = loadConversationalAssocEdges();
+  console.log(`Conversational association edges: ${assocEdges.length}`);
   const assocOnlySources = assocOnlySpecs.map(loadAssocOnlySource);
   const commonChars = loadCommonChars(commonCharsPath);
   const wxZiFreq = loadSingleCharFreqMap(wanxiangZiPath, true);

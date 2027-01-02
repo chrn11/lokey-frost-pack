@@ -7,8 +7,8 @@ not cover:
 2. Rare single-character demotion does not cascade onto common characters.
 3. Association table is strictly sorted in UTF-8 byte order and free of U+FFFD
    mojibake from surrogate-pair splits.
-4. All owner-maintained data files (custom-words, custom-assoc,
-   score-overrides, english-boost) took effect in the compiled binary.
+4. All owner-maintained calibration files (score-overrides, english-boost)
+   took effect in the compiled binary.
 5. Key homophone ordering and calibration assertions hold.
 """
 
@@ -40,41 +40,6 @@ def load_common_chars(common_chars_path: Path | None, data_dir: Path) -> set[str
     if fallback.is_file():
         return set(fallback.read_text(encoding="utf-8").strip())
     return set()
-
-
-def load_custom_words(path: Path) -> list[tuple[str, tuple[str, ...]]]:
-    if not path.is_file():
-        return []
-    out: list[tuple[str, tuple[str, ...]]] = []
-    body = False
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        if not body:
-            if raw.strip() == "...":
-                body = True
-            continue
-        if not raw or raw.startswith("#"):
-            continue
-        parts = raw.split("\t")
-        if len(parts) < 2:
-            continue
-        surf = parts[0].strip()
-        syls = tuple(parts[1].strip().split())
-        if surf and syls:
-            out.append((surf, syls))
-    return out
-
-
-def load_custom_assoc(path: Path) -> list[tuple[str, str]]:
-    if not path.is_file():
-        return []
-    out: list[tuple[str, str]] = []
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        if not raw or raw.startswith("#"):
-            continue
-        parts = raw.split("\t")
-        if len(parts) >= 3 and parts[0].strip() and parts[1].strip():
-            out.append((parts[0].strip(), parts[1].strip()))
-    return out
 
 
 def load_score_overrides(path: Path) -> list[tuple[str, tuple[str, ...], int]]:
@@ -260,8 +225,6 @@ def main() -> int:
 
     score_overrides = load_score_overrides(args.data_dir / "score-overrides.tsv")
     english_boost = load_english_boost(args.data_dir / "english-boost.tsv")
-    custom_words = load_custom_words(args.data_dir / "custom-words.dict.yaml")
-    custom_assoc = load_custom_assoc(args.data_dir / "custom-assoc.tsv")
 
     # 1. Stats checks
     if args.stats is not None:
@@ -350,16 +313,7 @@ def main() -> int:
             f"Expected strictly descending wu_bi scores, got {wu_bi[:4]}",
         )
 
-    # 5. Custom words & custom associations
-    for surf, syls in custom_words:
-        words_at = dict(lookup_trie(syls))
-        check(surf in words_at, f"Custom word '{surf}' missing under {syls}")
-
-    for pref, cont in custom_assoc:
-        hits = [c for c, _ in lookup_assoc(pref)]
-        check(cont in hits, f"Custom assoc '{pref}' -> '{cont}' missing (got {hits[:5]})")
-
-    # 6. Score overrides (all rows + key top-rank invariants)
+    # 5. Score overrides (all rows + key top-rank invariants)
     for surf, syls, expected_score in score_overrides:
         words_at = dict(lookup_trie(syls))
         check(
@@ -562,14 +516,7 @@ def main() -> int:
             f"4-char Top-1 hijacked under {syls}: expected '{expected_top}', got {hits[:4]}",
         )
 
-    # Custom word 非国区 ranks #2 behind 飞过去 under fei guo qu
-    fei_guo_qu = [w for w, _ in lookup_trie(("fei", "guo", "qu"))[:3]]
-    check(
-        len(fei_guo_qu) >= 2 and fei_guo_qu[0] == "飞过去" and fei_guo_qu[1] == "非国区",
-        f"Unexpected ('fei', 'guo', 'qu') ordering: {lookup_trie(('fei', 'guo', 'qu'))[:4]}",
-    )
-
-    # 7. English boosts
+    # 6. English boosts
     for key, _surf, min_score in english_boost:
         hit = lookup_english(key)
         check(
@@ -585,8 +532,7 @@ def main() -> int:
     print(
         f"MERGED VERIFY OK: {args.pack.name} "
         f"(words={word_count:,}, jp={jp_count:,}, en={en_count:,}, assoc={assoc_count:,}, "
-        f"overrides={len(score_overrides)}, en_boost={len(english_boost)}, "
-        f"custom_words={len(custom_words)}, custom_assoc={len(custom_assoc)})"
+        f"overrides={len(score_overrides)}, en_boost={len(english_boost)})"
     )
     return 0
 
