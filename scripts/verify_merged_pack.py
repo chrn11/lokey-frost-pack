@@ -465,14 +465,15 @@ def main() -> int:
     ]:
         words_at = dict(lookup_trie(syls))
         check(
-            expected_phrase in words_at and words_at[expected_phrase] >= -2550,
+            expected_phrase in words_at and words_at[expected_phrase] >= -2350,
             f"GSEG 4-char collocation '{expected_phrase}' missing/weak under {syls}: {words_at}",
         )
-    # Tiered score floor: 一件美事 (GSEG 284, mid tier) must land near -2450,
-    # not the -3194 raw-weight mapping that lost to 多是一件美食 on device.
+    # Tiered score floor: 一件美事 (GSEG 284, mid tier) must land near -2250,
+    # not the -3194 raw-weight mapping that lost to 多是一件美食 on device,
+    # nor the -2450 that only reached #2 behind the 一件+美食 assembly.
     yijian_meishi = dict(lookup_trie(("yi", "jian", "mei", "shi")))
     check(
-        yijian_meishi.get("一件美事", -15000) >= -2500,
+        yijian_meishi.get("一件美事", -15000) >= -2300,
         f"一件美事 score floor regressed: {yijian_meishi}",
     )
     # Promoting 一件美事 must not disturb everyday 2-char mei shi ordering
@@ -480,6 +481,28 @@ def main() -> int:
     check(
         mei_shi_top3 == ["没事", "美食", "美式"],
         f"Unexpected 2-char ('mei', 'shi') top-3 ordering: {mei_shi_top3}",
+    )
+
+    # Association count floor: candidate-score calibration must not silently
+    # delete association edges again (1,102,638 -> 1,063,245 on 2027-01-02
+    # when scel/specialized assoc weights were lowered with candidate scores).
+    check(
+        assoc_count >= 1080000,
+        f"Association count regressed below floor: {assoc_count} < 1080000",
+    )
+
+    # Near-zero-weight long tail must stay in deep tail (systemic cap, not
+    # per-word patches): 内碧村 is rime-ice base weight=1 and surfaced as
+    # fuzzy #2 for mei bi yao at the old -3850 floor.
+    neibicun = dict(lookup_trie(("nei", "bi", "cun")))
+    check(
+        neibicun.get("内碧村", 0) <= -4900,
+        f"Low-weight long-tail cap regressed: 内碧村={neibicun.get('内碧村')}",
+    )
+    mei_bi_yao = lookup_trie(("mei", "bi", "yao"))
+    check(
+        bool(mei_bi_yao) and mei_bi_yao[0][0] == "没必要",
+        f"Expected 没必要 top under mei bi yao, got {mei_bi_yao[:4]}",
     )
 
     # 7. English boosts
