@@ -465,9 +465,16 @@ def main() -> int:
     ]:
         words_at = dict(lookup_trie(syls))
         check(
-            expected_phrase in words_at and words_at[expected_phrase] >= -3400,
+            expected_phrase in words_at and words_at[expected_phrase] >= -2550,
             f"GSEG 4-char collocation '{expected_phrase}' missing/weak under {syls}: {words_at}",
         )
+    # Tiered score floor: 一件美事 (GSEG 284, mid tier) must land near -2450,
+    # not the -3194 raw-weight mapping that lost to 多是一件美食 on device.
+    yijian_meishi = dict(lookup_trie(("yi", "jian", "mei", "shi")))
+    check(
+        yijian_meishi.get("一件美事", -15000) >= -2500,
+        f"一件美事 score floor regressed: {yijian_meishi}",
+    )
     # Promoting 一件美事 must not disturb everyday 2-char mei shi ordering
     mei_shi_top3 = [w for w, _ in lookup_trie(("mei", "shi"))[:3]]
     check(
